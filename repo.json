@@ -1,9 +1,9 @@
 {
     "name": "3rabi عربي",
     "description": "مشاهدة الافلام والمسلسلات تجربة خالية من الاعلانات",
-    "iconUrl": "https://raw.githubusercontent.com/Abodabodd/re-3arabi/refs/heads/main/icon.png",
+    "iconUrl": "https://raw.githubusercontent.com/abod1232/Testaaa/refs/heads/main/icon.png",
     "manifestVersion": 1,
     "pluginLists": [
-        "https://raw.githubusercontent.com/Abodabodd/re-3arabi/builds/plugins.json"
+        "https://raw.githubusercontent.com/abod1232/Testaaa/builds/plugins.json"
     ]
 }
