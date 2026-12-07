@@ -42,7 +42,6 @@ object FiveTVCookieSolver {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                // إخفاء WebView تماماً في الخلفية
                 webView.alpha = 0.01f
                 webView.translationX = 10000f
                 webView.translationY = 10000f
@@ -86,13 +85,9 @@ object FiveTVCookieSolver {
                         continuation.resume(FiveTVResolverResult(finalUrl, finalCookies))
                     }
                 }
-
-                // مهلة زمنية 30 ثانية كحد أقصى
                 pollingHandler.postDelayed({
                     finishSuccess(webView.url ?: initialUrl, "Timeout - 30s")
                 }, 30000)
-
-                // دالة مراقبة الكوكيز بشكل مستمر لحين ظهور كوكيز التحقق الخاصة بـ 5TV
                 fun checkCookiesLoop() {
                     if (isSolved) return
 
@@ -100,13 +95,11 @@ object FiveTVCookieSolver {
                     val currentCookies = cookieManager.getCookie(currentLiveUrl)
 
                     if (!currentCookies.isNullOrEmpty()) {
-                        // التحقق من وجود مؤشرات نجاح التحقق (مثل wssplashchk أو cf_clearance أو اختلاف الكوكي القديم)
                         val hasSplashCheck = currentCookies.contains("wssplashchk")
                         val hasCloudflare = currentCookies.contains("cf_clearance")
                         val isChanged = currentCookies != oldCookie
 
                         if (hasSplashCheck || hasCloudflare || (isChanged && !currentCookies.contains("about:blank"))) {
-                            // الانتظار ثانية إضافية للتأكد من استقرار الجلسة ثم الإنهاء
                             pollingHandler.postDelayed({
                                 finishSuccess(currentLiveUrl, "تم التقاط الكوكيز المطلوبة بنجاح")
                             }, 1000)
@@ -120,7 +113,6 @@ object FiveTVCookieSolver {
                 webView.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        // بدء مراقبة الكوكيز فور تحميل الصفحة
                         checkCookiesLoop()
                     }
                 }
