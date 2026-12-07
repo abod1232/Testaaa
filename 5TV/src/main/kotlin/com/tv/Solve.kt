@@ -43,6 +43,8 @@ object FiveTVSolver {
                     continuation.resume(null)
                     return@post
                 }
+
+                // الحاوية الرئيسية
                 val containerLayout = LinearLayout(activity).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -52,6 +54,8 @@ object FiveTVSolver {
                     setBackgroundColor(Color.parseColor("#121212"))
                     elevation = 100f
                 }
+
+                // شريط علوي
                 val topBar = LinearLayout(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -64,7 +68,7 @@ object FiveTVSolver {
                 }
 
                 val titleText = TextView(activity).apply {
-                    text = "5TV التحقق من الحماية..."
+                    text = "جاري التحقق من الحماية (انتظر قليلاً)..."
                     setTextColor(Color.WHITE)
                     textSize = 14f
                     typeface = Typeface.DEFAULT_BOLD
@@ -88,6 +92,7 @@ object FiveTVSolver {
                 topBar.addView(titleText)
                 topBar.addView(logBtn)
                 topBar.addView(cancelBtn)
+
                 val webView = WebView(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -95,6 +100,7 @@ object FiveTVSolver {
                         1f
                     )
                 }
+
                 val logScrollView = ScrollView(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -119,6 +125,7 @@ object FiveTVSolver {
                 containerLayout.addView(topBar)
                 containerLayout.addView(webView)
                 containerLayout.addView(logScrollView)
+
                 fun appendLog(msg: String) {
                     val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                     val formatted = "[$time] $msg\n"
@@ -127,7 +134,8 @@ object FiveTVSolver {
                     logScrollView.post { logScrollView.fullScroll(ScrollView.FOCUS_DOWN) }
                 }
 
-                appendLog("بدء تشغيل أداة التحقق...")
+                appendLog("بدء أداة التحقق...")
+
                 logBtn.setOnClickListener {
                     if (logScrollView.visibility == View.VISIBLE) {
                         logScrollView.visibility = View.GONE
@@ -140,7 +148,6 @@ object FiveTVSolver {
 
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
-                val oldCookie = cookieManager.getCookie(initialUrl) ?: ""
 
                 webView.settings.apply {
                     javaScriptEnabled = true
@@ -158,7 +165,7 @@ object FiveTVSolver {
                 fun finishProcess(finalUrl: String, finalCookies: String?, reason: String) {
                     if (!isSolved) {
                         isSolved = true
-                        appendLog("إغلاق الواجهة | السبب: $reason")
+                        appendLog("إغلاق: $reason")
 
                         try {
                             pollingHandler.removeCallbacksAndMessages(null)
@@ -169,10 +176,12 @@ object FiveTVSolver {
                         continuation.resume(SolverResult(finalUrl, finalCookies))
                     }
                 }
+
                 cancelBtn.setOnClickListener {
-                    appendLog("تم النقر على زر الإلغاء من قبل المستخدم.")
                     finishProcess(webView.url ?: initialUrl, null, "User Cancelled")
                 }
+
+                // مهلة زمنية 45 ثانية
                 pollingHandler.postDelayed({
                     cookieManager.flush()
                     val c = cookieManager.getCookie(webView.url ?: initialUrl)
@@ -183,25 +192,26 @@ object FiveTVSolver {
                     if (isSolved) return
 
                     val currentLiveUrl = webView.url ?: initialUrl
-                    val currentCookies = cookieManager.getCookie(currentLiveUrl)
+                    val currentCookies = cookieManager.getCookie(currentLiveUrl) ?: ""
+                    val pageTitle = webView.title ?: ""
 
-                    if (!currentCookies.isNullOrEmpty()) {
-                        val hasSplash = currentCookies.contains("wssplashchk")
-                        val hasCf = currentCookies.contains("cf_clearance")
-                        val isChanged = currentCookies != oldCookie
+                    // 1. الشرط الصارم: يجب أن يحتوي الكوكي على wssplashchk أو cf_clearance
+                    val hasTargetCookie = currentCookies.contains("wssplashchk") || currentCookies.contains("cf_clearance")
 
-                        if (hasSplash || hasCf || (isChanged && !currentCookies.contains("about:blank"))) {
-                            appendLog("تم العثور على الكوكيز المطلوبة!")
-                            appendLog("الكوكيز: $currentCookies")
-                            titleText.text = "تم التحقق بنجاح!"
-                            titleText.setTextColor(Color.parseColor("#10B981"))
+                    // 2. الشرط الإضافي: التأكد من مغادرة صفحة الانتظار
+                    val isPastChallenge = !pageTitle.contains("لحظة واحدة") && !pageTitle.contains("التحقُّق")
 
-                            pollingHandler.postDelayed({
-                                cookieManager.flush()
-                                finishProcess(currentLiveUrl, currentCookies, "Success Cookies Captured")
-                            }, 1200)
-                            return
-                        }
+                    if (hasTargetCookie && isPastChallenge) {
+                        appendLog("✅ تم اجتياز الفحص والتقاط الكوكي المطلوب!")
+                        appendLog("الكوكيز: $currentCookies")
+                        titleText.text = "تم التحقق بنجاح!"
+                        titleText.setTextColor(Color.parseColor("#10B981"))
+
+                        pollingHandler.postDelayed({
+                            cookieManager.flush()
+                            finishProcess(currentLiveUrl, currentCookies, "Success Verified")
+                        }, 1000)
+                        return
                     }
 
                     pollingHandler.postDelayed({ checkBypassSuccess() }, 1000)
@@ -210,20 +220,14 @@ object FiveTVSolver {
                 webView.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        appendLog("انتهى تحميل الصفحة: $url")
+                        val title = view?.title ?: ""
+                        appendLog("صفحة: $url | العنوان: $title")
                         checkBypassSuccess()
-                    }
-
-                    override fun onLoadResource(view: WebView?, url: String?) {
-                        super.onLoadResource(view, url)
-                        if (url != null && (url.contains("z0f76a1d14fd") || url.contains("admin-ajax.php") || url.contains("wsidchk"))) {
-                            appendLog("طلب شبكة متعلق بالحماية: $url")
-                        }
                     }
                 }
 
                 rootView.addView(containerLayout)
-                appendLog("جاري تحميل الرابط: $initialUrl")
+                appendLog("تحميل الرابط: $initialUrl")
                 webView.loadUrl(initialUrl)
             }
         }
