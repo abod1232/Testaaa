@@ -1,14 +1,17 @@
 package com.tv
 
+import android.content.Context
+import android.webkit.CookieManager
+import android.webkit.WebSettings
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.Qualities
-
 import com.lagradost.nicehttp.NiceResponse
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,7 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.URL
 
-class FiveTVProvider : MainAPI() {
+class FiveTVProvider(val context: Context) : MainAPI() {
     override var mainUrl = "https://5tv.rest"
     override var name = "5TV"
     override var lang = "ar"
@@ -29,79 +32,62 @@ class FiveTVProvider : MainAPI() {
         TvType.Anime
     )
 
-    private val userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    private val userAgent by lazy {
+        try {
+            WebSettings.getDefaultUserAgent(context)
+        } catch (e: Exception) {
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
+        }
+    }
 
-    private val browserHeaders: Map<String, String>
-        get() = mapOf(
-            "User-Agent" to userAgentString,
-            "Referer" to "$mainUrl/"
+    private var savedCookies: String? = null
+    private val cfMutex = Mutex()
+
+    private fun buildHeaders(referer: String? = null): MutableMap<String, String> {
+        val safeReferer = (referer ?: mainUrl).trimEnd('/') + "/"
+        val headers = mutableMapOf(
+            "User-Agent" to userAgent,
+            "Referer" to safeReferer,
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language" to "ar-IQ,ar;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Upgrade-Insecure-Requests" to "1"
         )
-    private val activeCookies = mutableMapOf<String, String>()
-    private val solveMutex = Mutex()
+        savedCookies?.let { headers["Cookie"] = it }
+        return headers
+    }
 
-    /**
-     * دالة فحص ما إذا كانت الصفحة المرجعة هي صفحة فحص المتصفح/الحماية
-     */
-    private fun isChallengePage(res: NiceResponse): Boolean {
-        if (res.code in listOf(403, 503)) return true
+    private fun isChallenge(res: NiceResponse): Boolean {
+        if (res.code in listOf(403, 503, 429)) return true
         val text = res.text
         return text.contains("wsidchk") ||
                text.contains("لحظة واحدة من فضلك") ||
-               text.contains("يُرجى الانتظار بينما يتم التحقُّق") ||
-               text.contains("cf_clearance")
+               text.contains("يُرجى الانتظار بينما يتم التحقُّق")
     }
 
-    /**
-     * تحويل سلسلة نصية للكوكيز من الصيغة "key=val; key2=val2" إلى Map
-     */
-    private fun parseCookieString(rawCookie: String): Map<String, String> {
-        val result = mutableMapOf<String, String>()
-        rawCookie.split(";").forEach { pair ->
-            val parts = pair.split("=", limit = 2)
-            if (parts.size == 2) {
-                val key = parts[0].trim()
-                val value = parts[1].trim()
-                if (key.isNotEmpty() && value.isNotEmpty()) {
-                    result[key] = value
-                }
-            }
-        }
-        return result
-    }
+    private suspend fun httpGet(url: String, referer: String? = null): Document {
+        var headers = buildHeaders(referer)
+        var res = app.get(url, headers = headers, timeout = 25)
 
-    /**
-     * استدعاء WebView Solver عند اكتشاف صفحة الفحص وتحديث الكوكيز
-     */
-    private suspend fun resolveCookies(url: String): Boolean {
-        return solveMutex.withLock {
-            try {
-                val context = app.context ?: return false
-                val res = FiveTVCookieSolver.solve(context, url, userAgentString)
-                val rawCookies = res?.cookies
-                if (!rawCookies.isNullOrEmpty()) {
-                    val parsed = parseCookieString(rawCookies)
-                    activeCookies.putAll(parsed)
-                    true
+        if (isChallenge(res)) {
+            cfMutex.withLock {
+                val currentCookies = try { CookieManager.getInstance().getCookie(url) } catch (e: Exception) { null }
+                if (currentCookies != null && (currentCookies.contains("wssplashchk") || currentCookies.contains("cf_clearance")) && currentCookies != savedCookies) {
+                    savedCookies = currentCookies
                 } else {
-                    false
+                    val activity = CommonActivity.activity
+                    if (activity != null) {
+                        val solverResult = FiveTVSolver.solve(activity, url, userAgent)
+                        if (solverResult != null && !solverResult.cookies.isNullOrEmpty()) {
+                            savedCookies = solverResult.cookies
+                        }
+                    }
                 }
-            } catch (_: Exception) {
-                false
             }
+            headers = buildHeaders(referer)
+            res = app.get(url, headers = headers, timeout = 25)
         }
-    }
-    /**
-     * طلب آمن يفحص النتيجة ويعيد المحاولة مع الـ Solver عند وجود تحدي فحص
-     */
-    private suspend fun safeGet(url: String, headers: Map<String, String> = browserHeaders): NiceResponse {
-        var res = app.get(url, headers = headers, cookies = activeCookies)
-        if (isChallengePage(res)) {
-            val solved = resolveCookies(url)
-            if (solved) {
-                res = app.get(url, headers = headers, cookies = activeCookies)
-            }
-        }
-        return res
+
+        return res.document
     }
 
     override val mainPage = mainPageOf(
@@ -109,7 +95,12 @@ class FiveTVProvider : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val document = safeGet(mainUrl).document
+        val document = try {
+            httpGet(mainUrl)
+        } catch (e: Exception) {
+            return newHomePageResponse(emptyList())
+        }
+
         val homeSections = mutableListOf<HomePageList>()
 
         document.select("section.ftv-home-section").forEach { section ->
@@ -184,7 +175,7 @@ class FiveTVProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val searchUrl = "$mainUrl/search/?q=$query"
-        val document = safeGet(searchUrl).document
+        val document = httpGet(searchUrl)
 
         return document.select(".ftv-search-grid article").mapNotNull { element ->
             parseCard(element)
@@ -195,7 +186,7 @@ class FiveTVProvider : MainAPI() {
         var finalUrl = url
         if (url.contains("/episode/")) {
             try {
-                val epDoc = safeGet(url).document
+                val epDoc = httpGet(url)
                 val backLink = epDoc.selectFirst("a.ftv-episode-poster-back")?.attr("href")
                 if (!backLink.isNullOrEmpty()) {
                     finalUrl = backLink
@@ -203,7 +194,7 @@ class FiveTVProvider : MainAPI() {
             } catch (_: Exception) {}
         }
 
-        val document = safeGet(finalUrl).document
+        val document = httpGet(finalUrl)
 
         val title = document.selectFirst("h1.ftv-content-hero__title")?.text()?.trim() ?: return null
         val poster = document.selectFirst(".ftv-content-hero__poster img")?.attr("src")
@@ -331,14 +322,14 @@ class FiveTVProvider : MainAPI() {
 
     private suspend fun verifyAndGetHeaders(videoUrl: String, domain: String): Map<String, String>? {
         val headersWithReferer = mapOf(
-            "User-Agent" to userAgentString,
+            "User-Agent" to userAgent,
             "Referer" to domain,
             "Origin" to domain.removeSuffix("/"),
             "Range" to "bytes=0-1"
         )
 
         val headersWithoutReferer = mapOf(
-            "User-Agent" to userAgentString,
+            "User-Agent" to userAgent,
             "Range" to "bytes=0-1"
         )
 
@@ -384,14 +375,11 @@ class FiveTVProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val pageRes = try {
-            safeGet(data)
+        val document = try {
+            httpGet(data)
         } catch (_: Exception) {
             return false
         }
-
-        val document = pageRes.document
-        val combinedCookies = activeCookies + pageRes.cookies
 
         val pageUri = URL(data)
         val baseUrl = "${pageUri.protocol}://${pageUri.host}"
@@ -440,21 +428,21 @@ class FiveTVProvider : MainAPI() {
 
                     if (!target.isDownload && objectId.isNotEmpty() && target.serverId.isNotEmpty()) {
                         try {
+                            val headers = buildHeaders(data).apply {
+                                put("Origin", baseUrl)
+                                put("Accept", "*/*")
+                                put("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                            }
+
                             val ajaxRes = app.post(
                                 url = ajaxUrl,
-                                headers = mapOf(
-                                    "User-Agent" to userAgentString,
-                                    "Origin" to baseUrl,
-                                    "Referer" to data,
-                                    "Accept" to "*/*"
-                                ),
+                                headers = headers,
                                 data = mapOf(
                                     "action" to "ftv_71_access_url",
                                     "object_id" to objectId,
                                     "server_id" to target.serverId,
                                     "server_type" to "watch"
                                 ),
-                                cookies = combinedCookies,
                                 timeout = 10
                             )
                             val json = JSONObject(ajaxRes.text)
@@ -483,7 +471,7 @@ class FiveTVProvider : MainAPI() {
                             serverUrl,
                             headers = mapOf(
                                 "Referer" to data,
-                                "User-Agent" to userAgentString
+                                "User-Agent" to userAgent
                             ),
                             timeout = 10
                         )
