@@ -5,7 +5,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.Qualities
-import com.lagradost.cloudstream3.AcActivity
+
 import com.lagradost.nicehttp.NiceResponse
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -75,8 +75,9 @@ class FiveTVProvider : MainAPI() {
     private suspend fun resolveCookies(url: String): Boolean {
         return solveMutex.withLock {
             try {
-                val activity = AcActivity.context
-                val res = FiveTVCookieSolver.solve(activity, url, userAgentString)
+                // app.context متوفر مباشرة في CloudStream ولا يحتاج Activity
+                val context = app.context ?: return false
+                val res = FiveTVCookieSolver.solve(context, url, userAgentString)
                 val rawCookies = res?.cookies
                 if (!rawCookies.isNullOrEmpty()) {
                     val parsed = parseCookieString(rawCookies)
@@ -90,7 +91,6 @@ class FiveTVProvider : MainAPI() {
             }
         }
     }
-
     /**
      * طلب آمن يفحص النتيجة ويعيد المحاولة مع الـ Solver عند وجود تحدي فحص
      */
