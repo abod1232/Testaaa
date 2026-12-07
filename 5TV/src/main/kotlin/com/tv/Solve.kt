@@ -29,8 +29,6 @@ object FiveTVCookieSolver {
                 val oldCookie = cookieManager.getCookie(initialUrl) ?: ""
 
                 val webView = WebView(context)
-
-                // إعدادات النافذة لإبقاء الـ WebView يعمل في الخلفية دون أي ظهور
                 val params = WindowManager.LayoutParams(
                     1, 1,
                     WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
@@ -75,8 +73,6 @@ object FiveTVCookieSolver {
                         continuation.resume(FiveTVResolverResult(finalUrl, finalCookies))
                     }
                 }
-
-                // مهلة زمنية 30 ثانية
                 pollingHandler.postDelayed({
                     finishSuccess(webView.url ?: initialUrl, "Timeout - 30s")
                 }, 30000)
@@ -113,7 +109,6 @@ object FiveTVCookieSolver {
                 try {
                     windowManager?.addView(webView, params)
                 } catch (_: Exception) {
-                    // إذا تعذر الإضافة عبر WindowManager يستمر بالتحميل بدون إضافة للفيو
                 }
 
                 webView.loadUrl(initialUrl)
