@@ -1,46 +1,53 @@
 package com.tv
 
-import android.content.Context
-import android.graphics.PixelFormat
+import android.R
+import android.app.Activity
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.Gravity
-import android.view.WindowManager
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
-data class FiveTVResolverResult(val finalUrl: String, val cookies: String?)
+data class SolverResult(val finalUrl: String, val cookies: String?)
 
-object FiveTVCookieSolver {
-    private const val TAG = "5TV_Cookie_Solver"
+object FiveTVSolver {
+    private const val TAG = "5TV_Solver_Hidden"
 
-    suspend fun solve(context: Context, initialUrl: String, userAgent: String): FiveTVResolverResult? {
+    suspend fun solve(activity: Activity?, initialUrl: String, userAgent: String): SolverResult? {
         return suspendCoroutine { continuation ->
-            Log.d(TAG, "🕵️ بدء صيد الكوكيز لـ 5TV: $initialUrl")
+            Log.d(TAG, "🕵️ بدء صيد الكوكيز للرابط: $initialUrl (في الخلفية)")
+
+            if (activity == null || activity.isFinishing) {
+                Log.e(TAG, "Activity غير متاح.")
+                continuation.resume(null)
+                return@suspendCoroutine
+            }
 
             Handler(Looper.getMainLooper()).post {
-                val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                val rootView = activity.findViewById<ViewGroup>(R.id.content) ?: run {
+                    continuation.resume(null)
+                    return@post
+                }
+
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
                 val oldCookie = cookieManager.getCookie(initialUrl) ?: ""
 
-                val webView = WebView(context)
-                val params = WindowManager.LayoutParams(
-                    1, 1,
-                    WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    x = -1000
-                    y = -1000
-                }
+                val webView = WebView(activity)
+                webView.layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                webView.alpha = 0.01f
+                webView.translationX = 10000f
+                webView.translationY = 10000f
+                webView.isFocusable = false
+                webView.isFocusableInTouchMode = false
+                webView.isClickable = false
 
                 webView.settings.apply {
                     javaScriptEnabled = true
@@ -56,61 +63,61 @@ object FiveTVCookieSolver {
                 var isSolved = false
                 val pollingHandler = Handler(Looper.getMainLooper())
 
-                fun finishSuccess(finalUrl: String, reason: String) {
+                fun finishSuccess(finalUrl: String, reason: String = "غير معروف") {
                     if (!isSolved) {
                         isSolved = true
-                        Log.i(TAG, "إغلاق WebView | السبب: $reason | الرابط: $finalUrl")
+                        Log.i(TAG, "إغلاق المخفي | السبب: $reason | الرابط النهائي: $finalUrl")
 
                         cookieManager.flush()
                         val finalCookies = cookieManager.getCookie(finalUrl)
+                        if (!finalCookies.isNullOrEmpty()) {
+                            Log.w(TAG, "🍪 تم صيد الكوكيز بنجاح في الخلفية: $finalCookies")
+                        } else {
+                            Log.e(TAG, "⚠️ انتهت العملية ولم يتم العثور على أي كوكيز!")
+                        }
 
                         try {
                             pollingHandler.removeCallbacksAndMessages(null)
-                            windowManager?.removeView(webView)
+                            rootView.removeView(webView)
                             webView.destroy()
-                        } catch (_: Exception) {}
-
-                        continuation.resume(FiveTVResolverResult(finalUrl, finalCookies))
+                        } catch (e: Exception) {}
+                        continuation.resume(SolverResult(finalUrl, finalCookies))
                     }
                 }
+
                 pollingHandler.postDelayed({
                     finishSuccess(webView.url ?: initialUrl, "Timeout - 30s")
                 }, 30000)
 
-                fun checkCookiesLoop() {
+                fun checkBypassSuccess() {
                     if (isSolved) return
 
                     val currentLiveUrl = webView.url ?: initialUrl
                     val currentCookies = cookieManager.getCookie(currentLiveUrl)
-
                     if (!currentCookies.isNullOrEmpty()) {
-                        val hasSplashCheck = currentCookies.contains("wssplashchk")
-                        val hasCloudflare = currentCookies.contains("cf_clearance")
+                        val hasSplash = currentCookies.contains("wssplashchk")
+                        val hasCf = currentCookies.contains("cf_clearance")
                         val isChanged = currentCookies != oldCookie
 
-                        if (hasSplashCheck || hasCloudflare || (isChanged && !currentCookies.contains("about:blank"))) {
+                        if (hasSplash || hasCf || (isChanged && !currentCookies.contains("about:blank"))) {
                             pollingHandler.postDelayed({
-                                finishSuccess(currentLiveUrl, "تم التقاط الكوكيز بنجاح")
+                                finishSuccess(currentLiveUrl, "تم صيد كوكيز 5TV بنجاح")
                             }, 1000)
                             return
                         }
                     }
 
-                    pollingHandler.postDelayed({ checkCookiesLoop() }, 1000)
+                    pollingHandler.postDelayed({ checkBypassSuccess() }, 1000)
                 }
 
                 webView.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        checkCookiesLoop()
+                        checkBypassSuccess()
                     }
                 }
 
-                try {
-                    windowManager?.addView(webView, params)
-                } catch (_: Exception) {
-                }
-
+                rootView.addView(webView)
                 webView.loadUrl(initialUrl)
             }
         }
