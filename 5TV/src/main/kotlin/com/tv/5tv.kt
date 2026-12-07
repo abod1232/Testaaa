@@ -5,15 +5,17 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.AcActivity
+import com.lagradost.nicehttp.NiceResponse
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.URL
-
-
 
 class FiveTVProvider : MainAPI() {
     override var mainUrl = "https://5tv.rest"
@@ -27,17 +29,90 @@ class FiveTVProvider : MainAPI() {
         TvType.Anime
     )
 
-    private val browserHeaders = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Referer" to "$mainUrl/"
-    )
+    private val userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+
+    private val browserHeaders: Map<String, String>
+        get() = mapOf(
+            "User-Agent" to userAgentString,
+            "Referer" to "$mainUrl/"
+        )
+
+    // تخزين الكوكيز النشطة لاستخدامها مع جميع الطلبات
+    private val activeCookies = mutableMapOf<String, String>()
+    private val solveMutex = Mutex()
+
+    /**
+     * دالة فحص ما إذا كانت الصفحة المرجعة هي صفحة فحص المتصفح/الحماية
+     */
+    private fun isChallengePage(res: NiceResponse): Boolean {
+        if (res.code in listOf(403, 503)) return true
+        val text = res.text
+        return text.contains("wsidchk") ||
+               text.contains("لحظة واحدة من فضلك") ||
+               text.contains("يُرجى الانتظار بينما يتم التحقُّق") ||
+               text.contains("cf_clearance")
+    }
+
+    /**
+     * تحويل سلسلة نصية للكوكيز من الصيغة "key=val; key2=val2" إلى Map
+     */
+    private fun parseCookieString(rawCookie: String): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        rawCookie.split(";").forEach { pair ->
+            val parts = pair.split("=", limit = 2)
+            if (parts.size == 2) {
+                val key = parts[0].trim()
+                val value = parts[1].trim()
+                if (key.isNotEmpty() && value.isNotEmpty()) {
+                    result[key] = value
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * استدعاء WebView Solver عند اكتشاف صفحة الفحص وتحديث الكوكيز
+     */
+    private suspend fun resolveCookies(url: String): Boolean {
+        return solveMutex.withLock {
+            try {
+                val activity = AcActivity.context
+                val res = FiveTVCookieSolver.solve(activity, url, userAgentString)
+                val rawCookies = res?.cookies
+                if (!rawCookies.isNullOrEmpty()) {
+                    val parsed = parseCookieString(rawCookies)
+                    activeCookies.putAll(parsed)
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    /**
+     * طلب آمن يفحص النتيجة ويعيد المحاولة مع الـ Solver عند وجود تحدي فحص
+     */
+    private suspend fun safeGet(url: String, headers: Map<String, String> = browserHeaders): NiceResponse {
+        var res = app.get(url, headers = headers, cookies = activeCookies)
+        if (isChallengePage(res)) {
+            val solved = resolveCookies(url)
+            if (solved) {
+                res = app.get(url, headers = headers, cookies = activeCookies)
+            }
+        }
+        return res
+    }
 
     override val mainPage = mainPageOf(
         mainUrl to "الرئيسية"
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val document = app.get(mainUrl, headers = browserHeaders).document
+        val document = safeGet(mainUrl).document
         val homeSections = mutableListOf<HomePageList>()
 
         document.select("section.ftv-home-section").forEach { section ->
@@ -112,7 +187,7 @@ class FiveTVProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val searchUrl = "$mainUrl/search/?q=$query"
-        val document = app.get(searchUrl, headers = browserHeaders).document
+        val document = safeGet(searchUrl).document
 
         return document.select(".ftv-search-grid article").mapNotNull { element ->
             parseCard(element)
@@ -123,7 +198,7 @@ class FiveTVProvider : MainAPI() {
         var finalUrl = url
         if (url.contains("/episode/")) {
             try {
-                val epDoc = app.get(url, headers = browserHeaders).document
+                val epDoc = safeGet(url).document
                 val backLink = epDoc.selectFirst("a.ftv-episode-poster-back")?.attr("href")
                 if (!backLink.isNullOrEmpty()) {
                     finalUrl = backLink
@@ -131,7 +206,7 @@ class FiveTVProvider : MainAPI() {
             } catch (_: Exception) {}
         }
 
-        val document = app.get(finalUrl, headers = browserHeaders).document
+        val document = safeGet(finalUrl).document
 
         val title = document.selectFirst("h1.ftv-content-hero__title")?.text()?.trim() ?: return null
         val poster = document.selectFirst(".ftv-content-hero__poster img")?.attr("src")
@@ -258,17 +333,15 @@ class FiveTVProvider : MainAPI() {
     }
 
     private suspend fun verifyAndGetHeaders(videoUrl: String, domain: String): Map<String, String>? {
-        val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-
         val headersWithReferer = mapOf(
-            "User-Agent" to userAgent,
+            "User-Agent" to userAgentString,
             "Referer" to domain,
             "Origin" to domain.removeSuffix("/"),
             "Range" to "bytes=0-1"
         )
 
         val headersWithoutReferer = mapOf(
-            "User-Agent" to userAgent,
+            "User-Agent" to userAgentString,
             "Range" to "bytes=0-1"
         )
 
@@ -315,13 +388,13 @@ class FiveTVProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val pageRes = try {
-            app.get(data, headers = browserHeaders)
+            safeGet(data)
         } catch (_: Exception) {
             return false
         }
 
         val document = pageRes.document
-        val pageCookies = pageRes.cookies
+        val combinedCookies = activeCookies + pageRes.cookies
 
         val pageUri = URL(data)
         val baseUrl = "${pageUri.protocol}://${pageUri.host}"
@@ -373,7 +446,7 @@ class FiveTVProvider : MainAPI() {
                             val ajaxRes = app.post(
                                 url = ajaxUrl,
                                 headers = mapOf(
-                                    "User-Agent" to (browserHeaders["User-Agent"] ?: ""),
+                                    "User-Agent" to userAgentString,
                                     "Origin" to baseUrl,
                                     "Referer" to data,
                                     "Accept" to "*/*"
@@ -384,7 +457,7 @@ class FiveTVProvider : MainAPI() {
                                     "server_id" to target.serverId,
                                     "server_type" to "watch"
                                 ),
-                                cookies = pageCookies,
+                                cookies = combinedCookies,
                                 timeout = 10
                             )
                             val json = JSONObject(ajaxRes.text)
@@ -413,7 +486,7 @@ class FiveTVProvider : MainAPI() {
                             serverUrl,
                             headers = mapOf(
                                 "Referer" to data,
-                                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+                                "User-Agent" to userAgentString
                             ),
                             timeout = 10
                         )
