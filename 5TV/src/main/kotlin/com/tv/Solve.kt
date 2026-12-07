@@ -43,8 +43,6 @@ object FiveTVSolver {
                     continuation.resume(null)
                     return@post
                 }
-
-                // الحاوية الرئيسية
                 val containerLayout = LinearLayout(activity).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -54,8 +52,6 @@ object FiveTVSolver {
                     setBackgroundColor(Color.parseColor("#121212"))
                     elevation = 100f
                 }
-
-                // شريط علوي
                 val topBar = LinearLayout(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -180,8 +176,6 @@ object FiveTVSolver {
                 cancelBtn.setOnClickListener {
                     finishProcess(webView.url ?: initialUrl, null, "User Cancelled")
                 }
-
-                // مهلة زمنية 45 ثانية
                 pollingHandler.postDelayed({
                     cookieManager.flush()
                     val c = cookieManager.getCookie(webView.url ?: initialUrl)
@@ -194,11 +188,7 @@ object FiveTVSolver {
                     val currentLiveUrl = webView.url ?: initialUrl
                     val currentCookies = cookieManager.getCookie(currentLiveUrl) ?: ""
                     val pageTitle = webView.title ?: ""
-
-                    // 1. الشرط الصارم: يجب أن يحتوي الكوكي على wssplashchk أو cf_clearance
                     val hasTargetCookie = currentCookies.contains("wssplashchk") || currentCookies.contains("cf_clearance")
-
-                    // 2. الشرط الإضافي: التأكد من مغادرة صفحة الانتظار
                     val isPastChallenge = !pageTitle.contains("لحظة واحدة") && !pageTitle.contains("التحقُّق")
 
                     if (hasTargetCookie && isPastChallenge) {
