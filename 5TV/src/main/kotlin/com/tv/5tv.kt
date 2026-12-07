@@ -75,7 +75,6 @@ class FiveTVProvider : MainAPI() {
     private suspend fun resolveCookies(url: String): Boolean {
         return solveMutex.withLock {
             try {
-                // app.context متوفر مباشرة في CloudStream ولا يحتاج Activity
                 val context = app.context ?: return false
                 val res = FiveTVCookieSolver.solve(context, url, userAgentString)
                 val rawCookies = res?.cookies
