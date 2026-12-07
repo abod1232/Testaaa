@@ -36,8 +36,6 @@ class FiveTVProvider : MainAPI() {
             "User-Agent" to userAgentString,
             "Referer" to "$mainUrl/"
         )
-
-    // تخزين الكوكيز النشطة لاستخدامها مع جميع الطلبات
     private val activeCookies = mutableMapOf<String, String>()
     private val solveMutex = Mutex()
 
