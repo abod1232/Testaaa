@@ -35,8 +35,6 @@ object FiveTVSolver {
 
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
-
-                // إنشاء WebView مخفي بالكامل خارج إطار الرؤية
                 val webView = WebView(activity)
                 webView.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -83,8 +81,6 @@ object FiveTVSolver {
                         continuation.resume(SolverResult(finalUrl, finalCookies))
                     }
                 }
-
-                // مهلة زمنية 45 ثانية كحد أقصى في حال تعثر التحميل
                 pollingHandler.postDelayed({
                     cookieManager.flush()
                     val c = cookieManager.getCookie(webView.url ?: initialUrl)
@@ -97,8 +93,6 @@ object FiveTVSolver {
                     val currentLiveUrl = webView.url ?: initialUrl
                     val currentCookies = cookieManager.getCookie(currentLiveUrl) ?: ""
                     val pageTitle = webView.title ?: ""
-
-                    // التحقق الصارم: وجود كوكيز التحقق الفعلية ومغادرة صفحة الانتظار
                     val hasTargetCookie = currentCookies.contains("wssplashchk") || currentCookies.contains("cf_clearance")
                     val isPastChallenge = !pageTitle.contains("لحظة واحدة") && !pageTitle.contains("التحقُّق")
 
