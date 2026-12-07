@@ -43,8 +43,6 @@ object FiveTVSolver {
                     continuation.resume(null)
                     return@post
                 }
-
-                // الحاوية الرئيسية لكامل الواجهة
                 val containerLayout = LinearLayout(activity).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -54,8 +52,6 @@ object FiveTVSolver {
                     setBackgroundColor(Color.parseColor("#121212"))
                     elevation = 100f
                 }
-
-                // شريط التحكم العلوي
                 val topBar = LinearLayout(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -92,8 +88,6 @@ object FiveTVSolver {
                 topBar.addView(titleText)
                 topBar.addView(logBtn)
                 topBar.addView(cancelBtn)
-
-                // منطقة الـ WebView (ظاهرة بالكامل)
                 val webView = WebView(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -101,8 +95,6 @@ object FiveTVSolver {
                         1f
                     )
                 }
-
-                // منطقة عرض السجلات (Logs)
                 val logScrollView = ScrollView(activity).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -127,8 +119,6 @@ object FiveTVSolver {
                 containerLayout.addView(topBar)
                 containerLayout.addView(webView)
                 containerLayout.addView(logScrollView)
-
-                // دالة إضافة سجلات في الـ UI والـ Logcat
                 fun appendLog(msg: String) {
                     val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                     val formatted = "[$time] $msg\n"
@@ -138,8 +128,6 @@ object FiveTVSolver {
                 }
 
                 appendLog("بدء تشغيل أداة التحقق...")
-
-                // زر إظهار/إخفاء السجلات
                 logBtn.setOnClickListener {
                     if (logScrollView.visibility == View.VISIBLE) {
                         logScrollView.visibility = View.GONE
@@ -181,14 +169,10 @@ object FiveTVSolver {
                         continuation.resume(SolverResult(finalUrl, finalCookies))
                     }
                 }
-
-                // زر الإلغاء
                 cancelBtn.setOnClickListener {
                     appendLog("تم النقر على زر الإلغاء من قبل المستخدم.")
                     finishProcess(webView.url ?: initialUrl, null, "User Cancelled")
                 }
-
-                // مهلة زمنية 45 ثانية
                 pollingHandler.postDelayed({
                     cookieManager.flush()
                     val c = cookieManager.getCookie(webView.url ?: initialUrl)
