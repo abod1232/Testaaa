@@ -95,8 +95,6 @@ class OscarTvProvider : MainAPI() {
 
     private fun JsonObject.arr(key: String): List<JsonObject> =
         ((this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }) ?: emptyList()
-
-    // --- الدالة المركزية التي تحسب التوقيع وتجلب البيانات ---
     private suspend fun call(path: String): JsonObject? = try {
         val url = "$mainUrl/$path"
         val pathForSign = "/$path"
