@@ -27,14 +27,11 @@ class OscarTvProvider : MainAPI() {
 
     companion object {
         private const val PLAY_UA = "TDMuaHLS99"
-        // ثوابت التوقيع المستخرجة من التحليل
         private const val ATTESTATION_HASH = "6e2fcda8631eb49ebcba4ca8ef4c597abe84654c7d3e8096db32bdd21ecf763f"
         private const val PACKAGE_NAME = "com.drama.mp4"
         private const val DEVICE_ID = "fc9f97ed-761b-3e77-8137-0ee6450d980e"
 
         private val json = Json { ignoreUnknownKeys = true }
-
-        // دوال مساعدة للتوقيع
         private fun generateNonce(): String {
             return UUID.randomUUID().toString().replace("-", "").take(8)
         }
@@ -58,26 +55,18 @@ class OscarTvProvider : MainAPI() {
             ts: String,
             nonce: String
         ): String {
-            // 1. بناء الجزء الأول: attestation|pkg
             val part1 = "$attestation|$pkg".toByteArray(Charsets.UTF_8)
-            // 2. XOR مع "OscarTV" (7 أحرف)
             val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
-            // 3. عكس النص
             val rev1 = xor1.reversedArray()
-            // 4. XOR مع "IronGuard"
             val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
-            // 5. SHA-256 ثلاث مرات
             var h = sha256(xor2)
             h = sha256(h)
             h = sha256(h)
-            // 6. بناء الـ payload: path|ts|nonce
             val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
-            // 7. HMAC يدوي
             val ipad = ByteArray(32) { i -> (h[i].toInt() xor 0x36).toByte() } + ByteArray(32) { 0x36 }
             val opad = ByteArray(32) { i -> (h[i].toInt() xor 0x5c).toByte() } + ByteArray(32) { 0x5c }
             val inner = sha256(ipad + payload)
             val final = sha256(opad + inner)
-            // 8. تحويل إلى Hex
             return final.joinToString("") { "%02x".format(it) }
         }
     }
