@@ -15,6 +15,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.security.MessageDigest
 import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 class OscarTvProvider : MainAPI() {
 
@@ -32,9 +34,6 @@ class OscarTvProvider : MainAPI() {
         private const val DEVICE_ID = "fc9f97ed-761b-3e77-8137-0ee6450d980e"
 
         private val json = Json { ignoreUnknownKeys = true }
-        private fun generateNonce(): String {
-            return UUID.randomUUID().toString().replace("-", "").take(8)
-        }
 
         private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
             val result = ByteArray(data.size)
@@ -59,14 +58,18 @@ class OscarTvProvider : MainAPI() {
             val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
             val rev1 = xor1.reversedArray()
             val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
+            
             var h = sha256(xor2)
             h = sha256(h)
             h = sha256(h)
+            
             val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
             val ipad = ByteArray(32) { i -> (h[i].toInt() xor 0x36).toByte() } + ByteArray(32) { 0x36 }
             val opad = ByteArray(32) { i -> (h[i].toInt() xor 0x5c).toByte() } + ByteArray(32) { 0x5c }
+            
             val inner = sha256(ipad + payload)
             val final = sha256(opad + inner)
+            
             return final.joinToString("") { "%02x".format(it) }
         }
     }
@@ -85,7 +88,6 @@ class OscarTvProvider : MainAPI() {
 
     private fun JsonObject.int(key: String): Int? = str(key)?.toDoubleOrNull()?.toInt()
 
-    /** CDN guard redirects playback to a 1-min "تنوية" notice without this cookie (from deep_link) */
     private fun JsonObject.playCookie(): String? = try {
         str("deep_link")?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
             ?.substringBefore("&")?.let { java.net.URLDecoder.decode(it, "UTF-8") }
@@ -94,13 +96,15 @@ class OscarTvProvider : MainAPI() {
     private fun JsonObject.arr(key: String): List<JsonObject> =
         ((this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }) ?: emptyList()
 
-    /** تم استبدال خدمة flech.tn بحساب التوقيع محلياً */
+    // --- الدالة المركزية التي تحسب التوقيع وتجلب البيانات ---
     private suspend fun call(path: String): JsonObject? = try {
         val url = "$mainUrl/$path"
         val pathForSign = "/$path"
         val ts = (System.currentTimeMillis() / 1000).toString()
-        val nonce = generateNonce()
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
+        
         val signature = generateSignature(ATTESTATION_HASH, PACKAGE_NAME, pathForSign, ts, nonce)
+        
         val headers = mapOf(
             "x-device-id" to DEVICE_ID,
             "x-iron-sig" to signature,
@@ -109,6 +113,7 @@ class OscarTvProvider : MainAPI() {
             "accept-encoding" to "gzip",
             "user-agent" to "okhttp/4.12.0"
         )
+        
         (app.get(url, headers = headers).text).jsonObjectSafe()
     } catch (_: Exception) { null }
 
