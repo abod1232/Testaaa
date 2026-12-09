@@ -13,65 +13,20 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import java.security.MessageDigest
-import java.util.UUID
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 class OscarTvProvider : MainAPI() {
 
     override var name = "Oscar TV"
-    override var mainUrl = "https://brightpebblenorthfield.shop"
+    override var mainUrl = "https://ostv-11-11.xyz"
     override var lang = "ar"
     override val hasMainPage = true
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime, TvType.Live)
 
     companion object {
+        private const val STEP1 = "https://flech.tn/scrapefinal/dramabox/step1_prepare_oscar.php"
         private const val PLAY_UA = "TDMuaHLS99"
-        private const val ATTESTATION_HASH = "6e2fcda8631eb49ebcba4ca8ef4c597abe84654c7d3e8096db32bdd21ecf763f"
-        private const val PACKAGE_NAME = "com.drama.mp4"
-        private const val DEVICE_ID = "fc9f97ed-761b-3e77-8137-0ee6450d980e"
-
         private val json = Json { ignoreUnknownKeys = true }
-
-        private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
-            val result = ByteArray(data.size)
-            for (i in data.indices) {
-                result[i] = (data[i].toInt() xor key[i % key.size].toInt()).toByte()
-            }
-            return result
-        }
-
-        private fun sha256(data: ByteArray): ByteArray {
-            return MessageDigest.getInstance("SHA-256").digest(data)
-        }
-
-        private fun generateSignature(
-            attestation: String,
-            pkg: String,
-            path: String,
-            ts: String,
-            nonce: String
-        ): String {
-            val part1 = "$attestation|$pkg".toByteArray(Charsets.UTF_8)
-            val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
-            val rev1 = xor1.reversedArray()
-            val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
-            
-            var h = sha256(xor2)
-            h = sha256(h)
-            h = sha256(h)
-            
-            val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
-            val ipad = ByteArray(32) { i -> (h[i].toInt() xor 0x36).toByte() } + ByteArray(32) { 0x36 }
-            val opad = ByteArray(32) { i -> (h[i].toInt() xor 0x5c).toByte() } + ByteArray(32) { 0x5c }
-            
-            val inner = sha256(ipad + payload)
-            val final = sha256(opad + inner)
-            
-            return final.joinToString("") { "%02x".format(it) }
-        }
     }
 
     private fun JsonObject.str(vararg keys: String): String? {
@@ -88,6 +43,7 @@ class OscarTvProvider : MainAPI() {
 
     private fun JsonObject.int(key: String): Int? = str(key)?.toDoubleOrNull()?.toInt()
 
+    /** CDN guard redirects playback to a 1-min "تنوية" notice without this cookie (from deep_link) */
     private fun JsonObject.playCookie(): String? = try {
         str("deep_link")?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
             ?.substringBefore("&")?.let { java.net.URLDecoder.decode(it, "UTF-8") }
@@ -95,23 +51,24 @@ class OscarTvProvider : MainAPI() {
 
     private fun JsonObject.arr(key: String): List<JsonObject> =
         ((this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }) ?: emptyList()
+
+    /** flech.tn computes fresh X-Iron-* headers per URL -> required for every API call */
     private suspend fun call(path: String): JsonObject? = try {
         val url = "$mainUrl/$path"
-        val pathForSign = "/$path"
-        val ts = (System.currentTimeMillis() / 1000).toString()
-        val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
-        
-        val signature = generateSignature(ATTESTATION_HASH, PACKAGE_NAME, pathForSign, ts, nonce)
-        
-        val headers = mapOf(
-            "x-device-id" to DEVICE_ID,
-            "x-iron-sig" to signature,
-            "x-iron-ts" to ts,
-            "x-iron-nonce" to nonce,
-            "accept-encoding" to "gzip",
-            "user-agent" to "okhttp/4.12.0"
-        )
-        
+        val h = json.parseToJsonElement(
+            app.post(
+                STEP1,
+                headers = mapOf(
+                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+                    "Content-Type" to "application/x-www-form-urlencoded",
+                ),
+                data = mapOf("url" to url),
+            ).text
+        ).let { (it as? JsonObject)?.get("headers") as? JsonObject }
+        if (h == null) return null
+        val headers = h.entries.mapNotNull { (k, v) ->
+            (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it }
+        }.filter { it.first !in setOf("Host", "Connection") }.toMap()
         (app.get(url, headers = headers).text).jsonObjectSafe()
     } catch (_: Exception) { null }
 
@@ -122,6 +79,8 @@ class OscarTvProvider : MainAPI() {
     private fun JsonObject.data(): JsonObject? = this["data"] as? JsonObject
     private fun JsonObject.dataArr(): List<JsonObject> =
         ((this["data"] as? JsonArray)?.mapNotNull { it as? JsonObject }) ?: emptyList()
+
+    // ---------- cards ----------
 
     private fun JsonObject.toSearch(tvType: TvType): SearchResponse? {
         val id = int("id") ?: return null
@@ -141,6 +100,8 @@ class OscarTvProvider : MainAPI() {
     private suspend fun searchOne(pathPrefix: String, query: String, tvType: TvType): List<SearchResponse> =
         call("$pathPrefix/?page=1&limit=20&search=${java.net.URLEncoder.encode(query, "UTF-8")}")
             ?.dataArr()?.mapNotNull { it.toSearch(tvType) } ?: emptyList()
+
+    // ---------- catalog ----------
 
     override val mainPage = mainPageOf(
         "movies_top" to "رائج اليوم",
@@ -210,6 +171,8 @@ class OscarTvProvider : MainAPI() {
         return newHomePageResponse(request.name, items)
     }
 
+    // ---------- search ----------
+
     override suspend fun search(query: String): List<SearchResponse> {
         val q = java.net.URLEncoder.encode(query.trim(), "UTF-8")
         if (q.isBlank()) return emptyList()
@@ -221,6 +184,8 @@ class OscarTvProvider : MainAPI() {
             ).awaitAll().flatten()
         }.distinctBy { it.url }
     }
+
+    // ---------- load ----------
 
     private fun JsonObject.poster2(): String? = str("poster")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
 
@@ -331,6 +296,8 @@ class OscarTvProvider : MainAPI() {
             else -> null
         }
     }
+
+    // ---------- links ----------
 
     override suspend fun loadLinks(
         data: String,
