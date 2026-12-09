@@ -21,7 +21,7 @@ import javax.crypto.spec.SecretKeySpec
 class OscarTvProvider : MainAPI() {
 
     override var name = "Oscar TV"
-    override var mainUrl = "https://ostv-11-11.xyz"
+    override var mainUrl = "https://brightpebblenorthfield.shop"
     override var lang = "ar"
     override val hasMainPage = true
     override val hasDownloadSupport = true
