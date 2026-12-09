@@ -12,22 +12,98 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
+import java.security.MessageDigest
+import kotlin.random.Random
 
 class OscarTvProvider : MainAPI() {
 
     override var name = "Oscar TV"
-    override var mainUrl = "https://ostv-11-11.xyz"
+    override var mainUrl = "https://brightpebblenorthfield.shop"
     override var lang = "ar"
     override val hasMainPage = true
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime, TvType.Live)
 
     companion object {
-        private const val STEP1 = "https://flech.tn/scrapefinal/dramabox/step1_prepare_oscar.php"
         private const val PLAY_UA = "TDMuaHLS99"
+        private const val ATTESTATION_HASH = "6e2fcda8631eb49ebcba4ca8ef4c597abe84654c7d3e8096db32bdd21ecf763f"
+        private const val PKG = "com.drama.mp4"
+        private const val DEVICE_ID = "c2742c00-5463-32cc-b48f-f108c99884dc"
         private val json = Json { ignoreUnknownKeys = true }
     }
+
+    // ==================== خوارزمية التوقيع الذكية ====================
+
+    private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
+        return ByteArray(data.size) { i ->
+            (data[i].toInt() xor key[i % key.size].toInt()).toByte()
+        }
+    }
+
+    private fun sha256(input: ByteArray): ByteArray {
+        return MessageDigest.getInstance("SHA-256").digest(input)
+    }
+
+    private fun generateSignature(path: String, ts: String, nonce: String): String {
+        // 1. بناء النص: hash|pkgName
+        val part1 = "$ATTESTATION_HASH|$PKG".toByteArray(Charsets.UTF_8)
+
+        // 2. XOR مع "OscarTV"
+        val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
+
+        // 3. عكس المصفوفة
+        val rev1 = xor1.reversedArray()
+
+        // 4. XOR مع "IronGuard"
+        val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
+
+        // 5. تطبيق SHA-256 ثلاث مرات
+        var h = sha256(xor2)
+        h = sha256(h)
+        h = sha256(h)
+
+        // 6. Payload = path|ts|nonce
+        val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
+
+        // 7. HMAC يدوي
+        val ipad = ByteArray(64) { 0x36 }
+        val opad = ByteArray(64) { 0x5c }
+        for (i in h.indices) {
+            ipad[i] = (h[i].toInt() xor 0x36).toByte()
+            opad[i] = (h[i].toInt() xor 0x5c).toByte()
+        }
+
+        val inner = sha256(ipad + payload)
+        val finalHash = sha256(opad + inner)
+
+        return finalHash.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun getSecurityHeaders(pathWithSlash: String): Map<String, String> {
+        val ts = (System.currentTimeMillis() / 1000).toString()
+        val nonce = Random.nextBytes(4).joinToString("") { "%02x".format(it) }
+        val sig = generateSignature(pathWithSlash, ts, nonce)
+
+        return mapOf(
+            "x-device-id" to DEVICE_ID,
+            "x-iron-ts" to ts,
+            "x-iron-nonce" to nonce,
+            "x-iron-sig" to sig,
+            "User-Agent" to "okhttp/4.12.0",
+            "Accept-Encoding" to "gzip"
+        )
+    }
+
+    // ==================== استدعاء الطلبات ====================
+
+    private suspend fun call(path: String): JsonObject? = try {
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val url = "$mainUrl$cleanPath"
+        val headers = getSecurityHeaders(cleanPath)
+        
+        val res = app.get(url, headers = headers).text
+        res.jsonObjectSafe()
+    } catch (_: Exception) { null }
 
     private fun JsonObject.str(vararg keys: String): String? {
         for (k in keys) {
@@ -43,7 +119,6 @@ class OscarTvProvider : MainAPI() {
 
     private fun JsonObject.int(key: String): Int? = str(key)?.toDoubleOrNull()?.toInt()
 
-    /** CDN guard redirects playback to a 1-min "تنوية" notice without this cookie (from deep_link) */
     private fun JsonObject.playCookie(): String? = try {
         str("deep_link")?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
             ?.substringBefore("&")?.let { java.net.URLDecoder.decode(it, "UTF-8") }
@@ -51,26 +126,6 @@ class OscarTvProvider : MainAPI() {
 
     private fun JsonObject.arr(key: String): List<JsonObject> =
         ((this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }) ?: emptyList()
-
-    /** flech.tn computes fresh X-Iron-* headers per URL -> required for every API call */
-    private suspend fun call(path: String): JsonObject? = try {
-        val url = "$mainUrl/$path"
-        val h = json.parseToJsonElement(
-            app.post(
-                STEP1,
-                headers = mapOf(
-                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
-                    "Content-Type" to "application/x-www-form-urlencoded",
-                ),
-                data = mapOf("url" to url),
-            ).text
-        ).let { (it as? JsonObject)?.get("headers") as? JsonObject }
-        if (h == null) return null
-        val headers = h.entries.mapNotNull { (k, v) ->
-            (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it }
-        }.filter { it.first !in setOf("Host", "Connection") }.toMap()
-        (app.get(url, headers = headers).text).jsonObjectSafe()
-    } catch (_: Exception) { null }
 
     private fun String.jsonObjectSafe(): JsonObject? = try {
         json.parseToJsonElement(this) as? JsonObject
@@ -99,6 +154,8 @@ class OscarTvProvider : MainAPI() {
         call("$pathPrefix/?page=1&limit=20&search=${java.net.URLEncoder.encode(query, "UTF-8")}")
             ?.dataArr()?.mapNotNull { it.toSearch(tvType) } ?: emptyList()
 
+    // ==================== الواجهة والصفحة الرئيسية ====================
+
     override val mainPage = mainPageOf(
         "movies_top" to "رائج اليوم",
         "latest_episodes" to "أحدث الحلقات",
@@ -115,16 +172,16 @@ class OscarTvProvider : MainAPI() {
         val items: List<SearchResponse> = when {
             data == "movies_top" || data == "latest_episodes" || data == "armovies" || data == "arseries" -> {
                 if (page > 1) emptyList() else {
-                    val home = call("api/v2/home.php?app_version=15") ?: return newHomePageResponse(request.name, emptyList())
+                    val home = call("api/v2/home.php?app_version=19") ?: return newHomePageResponse(request.name, emptyList())
                     val sections = (home["data"] as? JsonObject)?.arr("sections") ?: emptyList()
                     val sec = when (data) {
                         "armovies" -> sections.firstOrNull {
                             it.str("section_type") == "movies" &&
-                                ((it["content_filters"] as? JsonObject)?.int("category_id") == 3 || it.str("title_ar") == "أحدث الأفلام العربية")
+                                    ((it["content_filters"] as? JsonObject)?.int("category_id") == 3 || it.str("title_ar") == "أحدث الأفلام العربية")
                         }
                         "arseries" -> sections.firstOrNull {
                             it.str("section_type") == "latest_additions" &&
-                                (it.int("content_category_filter") == 1 || it.str("title_ar") == "أحدث الإضافات العربية")
+                                    (it.int("content_category_filter") == 1 || it.str("title_ar") == "أحدث الإضافات العربية")
                         }
                         else -> sections.firstOrNull { it.str("section_type") == data }
                     } ?: return newHomePageResponse(request.name, emptyList())
