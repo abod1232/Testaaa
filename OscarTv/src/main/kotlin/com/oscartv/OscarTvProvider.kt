@@ -32,6 +32,8 @@ class OscarTvProvider : MainAPI() {
         private val json = Json { ignoreUnknownKeys = true }
     }
 
+    // ==================== خوارزمية التوقيع ====================
+
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         return ByteArray(data.size) { i ->
             (data[i].toInt() xor key[i % key.size].toInt()).toByte()
@@ -47,10 +49,13 @@ class OscarTvProvider : MainAPI() {
         val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
         val rev1 = xor1.reversedArray()
         val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
+
         var h = sha256(xor2)
         h = sha256(h)
         h = sha256(h)
+
         val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
+
         val ipad = ByteArray(64) { 0x36 }
         val opad = ByteArray(64) { 0x5c }
         for (i in h.indices) {
@@ -79,11 +84,13 @@ class OscarTvProvider : MainAPI() {
         )
     }
 
+    // ==================== دوال المساعدة ====================
+
     private suspend fun call(path: String): JsonObject? = try {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
         val url = "$mainUrl$cleanPath"
         val headers = getSecurityHeaders(cleanPath)
-        
+
         val res = app.get(url, headers = headers).text
         res.jsonObjectSafe()
     } catch (_: Exception) { null }
@@ -137,7 +144,10 @@ class OscarTvProvider : MainAPI() {
         call("$pathPrefix/?page=1&limit=20&search=${java.net.URLEncoder.encode(query, "UTF-8")}")
             ?.dataArr()?.mapNotNull { it.toSearch(tvType) } ?: emptyList()
 
+    // ==================== الصفحة الرئيسية ====================
+
     override val mainPage = mainPageOf(
+        "banners" to "أفلام ومسلسلات مميزة (البانرات)",
         "movies_top" to "رائج اليوم",
         "latest_episodes" to "أحدث الحلقات",
         "armovies" to "أحدث الأفلام العربية",
@@ -151,6 +161,24 @@ class OscarTvProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val data = request.data
         val items: List<SearchResponse> = when {
+            data == "banners" -> {
+                if (page > 1) emptyList() else {
+                    val home = call("api/v2/home.php?app_version=19") ?: return newHomePageResponse(request.name, emptyList())
+                    val banners = (home["data"] as? JsonObject)?.arr("banners") ?: emptyList()
+                    banners.mapNotNull { o ->
+                        val id = o.int("item_id") ?: o.int("id") ?: return@mapNotNull null
+                        val title = o.str("title_ar", "title_en") ?: return@mapNotNull null
+                        val poster = o.str("poster", "banner")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+                        val itemType = o.str("item_type") ?: "movie"
+                        
+                        if (itemType == "movie") {
+                            newMovieSearchResponse(title, "oscar://movie/$id", TvType.Movie) { this.posterUrl = poster }
+                        } else {
+                            newTvSeriesSearchResponse(title, "oscar://serie/$id", TvType.TvSeries) { this.posterUrl = poster }
+                        }
+                    }
+                }
+            }
             data == "movies_top" || data == "latest_episodes" || data == "armovies" || data == "arseries" -> {
                 if (page > 1) emptyList() else {
                     val home = call("api/v2/home.php?app_version=19") ?: return newHomePageResponse(request.name, emptyList())
@@ -158,14 +186,15 @@ class OscarTvProvider : MainAPI() {
                     val sec = when (data) {
                         "armovies" -> sections.firstOrNull {
                             it.str("section_type") == "movies" &&
-                                    ((it["content_filters"] as? JsonObject)?.int("category_id") == 3 || it.str("title_ar") == "أحدث الأفلام العربية")
+                                    ((it["content_filters"] as? JsonObject)?.int("category_id") == 3 || it.str("title_ar")?.contains("العربية") == true)
                         }
                         "arseries" -> sections.firstOrNull {
                             it.str("section_type") == "latest_additions" &&
-                                    (it.int("content_category_filter") == 1 || it.str("title_ar") == "أحدث الإضافات العربية")
+                                    (it.int("content_category_filter") == 1 || it.str("title_ar")?.contains("العربية") == true)
                         }
                         else -> sections.firstOrNull { it.str("section_type") == data }
                     } ?: return newHomePageResponse(request.name, emptyList())
+                    
                     sec.arr("items").mapNotNull { o ->
                         if (o.containsKey("home_team")) return@mapNotNull null
                         val id = o.int("item_id") ?: o.int("id") ?: return@mapNotNull null
