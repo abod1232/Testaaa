@@ -32,8 +32,6 @@ class OscarTvProvider : MainAPI() {
         private val json = Json { ignoreUnknownKeys = true }
     }
 
-    // ==================== خوارزمية التوقيع ====================
-
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         return ByteArray(data.size) { i ->
             (data[i].toInt() xor key[i % key.size].toInt()).toByte()
@@ -83,8 +81,6 @@ class OscarTvProvider : MainAPI() {
             "Accept-Encoding" to "gzip"
         )
     }
-
-    // ==================== دوال المساعدة ====================
 
     private suspend fun call(path: String): JsonObject? = try {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
@@ -152,8 +148,6 @@ class OscarTvProvider : MainAPI() {
         }
     }
 
-    // ==================== الصفحة الرئيسية ====================
-
     override val mainPage = mainPageOf(
         "banners" to "المميز (البانرات)",
         "sec_91" to "رائج اليوم",
@@ -199,8 +193,6 @@ class OscarTvProvider : MainAPI() {
 
                     val id = o.int("item_id") ?: o.int("id") ?: return@mapNotNull null
                     val sTitle = o.str("series_title")
-                    
-                    // إذا كان العنصر عبارة عن حلقة مفردة في قسم أحدث الحلقات
                     if (sTitle != null && o.containsKey("season_id")) {
                         val sn = o.int("season_number") ?: 1
                         val ep = o.int("episode_number") ?: 0
