@@ -32,8 +32,6 @@ class OscarTvProvider : MainAPI() {
         private val json = Json { ignoreUnknownKeys = true }
     }
 
-    // ==================== خوارزمية التوقيع ====================
-
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         return ByteArray(data.size) { i ->
             (data[i].toInt() xor key[i % key.size].toInt()).toByte()
@@ -84,8 +82,6 @@ class OscarTvProvider : MainAPI() {
         )
     }
 
-    // ==================== دوال المساعدة ====================
-
     private suspend fun call(path: String): JsonObject? = try {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
         val url = "$mainUrl$cleanPath"
@@ -122,8 +118,6 @@ class OscarTvProvider : MainAPI() {
     } catch (_: Exception) { null }
 
     private fun JsonObject.data(): JsonObject? = this["data"] as? JsonObject
-
-    // تصحيح قراءة المصفوفات أينما كانت (سواء كانت data مصفوفة مباشرة أو كائن يحتوي على items)
     private fun JsonObject.dataArr(): List<JsonObject> {
         val d = this["data"]
         return when (d) {
@@ -158,8 +152,6 @@ class OscarTvProvider : MainAPI() {
     private suspend fun searchOne(pathPrefix: String, query: String, tvType: TvType): List<SearchResponse> =
         call("$pathPrefix/?page=1&limit=20&search=${java.net.URLEncoder.encode(query, "UTF-8")}")
             ?.dataArr()?.mapNotNull { it.toSearch(tvType) } ?: emptyList()
-
-    // ==================== الصفحة الرئيسية والأقسام ====================
 
     override val mainPage = mainPageOf(
         "banners" to "البانرات المميزة",
