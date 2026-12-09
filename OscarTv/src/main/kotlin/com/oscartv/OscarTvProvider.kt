@@ -32,8 +32,6 @@ class OscarTvProvider : MainAPI() {
         private val json = Json { ignoreUnknownKeys = true }
     }
 
-    // ==================== خوارزمية التوقيع الذكية ====================
-
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         return ByteArray(data.size) { i ->
             (data[i].toInt() xor key[i % key.size].toInt()).toByte()
@@ -45,27 +43,14 @@ class OscarTvProvider : MainAPI() {
     }
 
     private fun generateSignature(path: String, ts: String, nonce: String): String {
-        // 1. بناء النص: hash|pkgName
         val part1 = "$ATTESTATION_HASH|$PKG".toByteArray(Charsets.UTF_8)
-
-        // 2. XOR مع "OscarTV"
         val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
-
-        // 3. عكس المصفوفة
         val rev1 = xor1.reversedArray()
-
-        // 4. XOR مع "IronGuard"
         val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
-
-        // 5. تطبيق SHA-256 ثلاث مرات
         var h = sha256(xor2)
         h = sha256(h)
         h = sha256(h)
-
-        // 6. Payload = path|ts|nonce
         val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
-
-        // 7. HMAC يدوي
         val ipad = ByteArray(64) { 0x36 }
         val opad = ByteArray(64) { 0x5c }
         for (i in h.indices) {
@@ -93,8 +78,6 @@ class OscarTvProvider : MainAPI() {
             "Accept-Encoding" to "gzip"
         )
     }
-
-    // ==================== استدعاء الطلبات ====================
 
     private suspend fun call(path: String): JsonObject? = try {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
@@ -153,8 +136,6 @@ class OscarTvProvider : MainAPI() {
     private suspend fun searchOne(pathPrefix: String, query: String, tvType: TvType): List<SearchResponse> =
         call("$pathPrefix/?page=1&limit=20&search=${java.net.URLEncoder.encode(query, "UTF-8")}")
             ?.dataArr()?.mapNotNull { it.toSearch(tvType) } ?: emptyList()
-
-    // ==================== الواجهة والصفحة الرئيسية ====================
 
     override val mainPage = mainPageOf(
         "movies_top" to "رائج اليوم",
