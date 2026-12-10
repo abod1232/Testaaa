@@ -176,57 +176,79 @@ class OscarTvProvider : MainAPI() {
         return newHomePageResponse(request.name, results)
     }
 
-    override suspend fun search(query: String): List<SearchResponse> {
-        val responseString = try {
-            appGet(
-                "/api/search/all.php",
-                mapOf("q" to query, "limit" to "10", "app_version" to "19")
+
+
+// النسخة الجديدة للتمرير اللانهائي
+override suspend fun search(query: String, page: Int): SearchResponseList? {
+    val result = searchPage(query, page)
+    return newSearchResponseList(result.items, result.hasMore)
+}
+
+private suspend fun searchPage(query: String, page: Int): SearchPageResult {
+    val responseString = try {
+        appGet(
+            "/api/search/all.php",
+            mapOf(
+                "q" to query,
+                "limit" to "20",
+                "page" to page.toString(),
+                "app_version" to "19"
             )
-        } catch (e: Exception) {
-            return emptyList()
-        }
-
-        val parsed = try {
-            parseJson<SearchRoot>(responseString)
-        } catch (e: Exception) {
-            return emptyList()
-        }
-
-        val dataObj = parsed.data ?: return emptyList()
-        val results = mutableListOf<SearchResponse>()
-
-        dataObj.series?.data?.forEach { item ->
-            val id = item.id ?: return@forEach
-            val title = item.titleAr ?: item.titleEn ?: "مجهول"
-            results.add(
-                newTvSeriesSearchResponse(title, "$mainUrl/api/series/show.php?id=$id", TvType.TvSeries) {
-                    this.posterUrl = fixUrlNull(item.poster)
-                }
-            )
-        }
-
-        dataObj.movies?.data?.forEach { item ->
-            val id = item.id ?: return@forEach
-            val title = item.titleAr ?: item.titleEn ?: "مجهول"
-            results.add(
-                newMovieSearchResponse(title, "$mainUrl/api/movies/show.php?id=$id", TvType.Movie) {
-                    this.posterUrl = fixUrlNull(item.poster)
-                }
-            )
-        }
-
-        dataObj.anime?.data?.forEach { item ->
-            val id = item.id ?: return@forEach
-            val title = item.titleAr ?: item.titleEn ?: "مجهول"
-            results.add(
-                newAnimeSearchResponse(title, "$mainUrl/api/anime/show.php?id=$id", TvType.Anime) {
-                    this.posterUrl = fixUrlNull(item.poster)
-                }
-            )
-        }
-
-        return results
+        )
+    } catch (e: Exception) {
+        return SearchPageResult(emptyList(), false)
     }
+
+    val parsed = try {
+        parseJson<SearchRoot>(responseString)
+    } catch (e: Exception) {
+        return SearchPageResult(emptyList(), false)
+    }
+
+    val dataObj = parsed.data ?: return SearchPageResult(emptyList(), false)
+    val results = mutableListOf<SearchResponse>()
+
+    dataObj.series?.data?.forEach { item ->
+        val id = item.id ?: return@forEach
+        val title = item.titleAr ?: item.titleEn ?: "مجهول"
+        results.add(
+            newTvSeriesSearchResponse(title, "$mainUrl/api/series/show.php?id=$id", TvType.TvSeries) {
+                this.posterUrl = fixUrlNull(item.poster)
+            }
+        )
+    }
+
+    dataObj.movies?.data?.forEach { item ->
+        val id = item.id ?: return@forEach
+        val title = item.titleAr ?: item.titleEn ?: "مجهول"
+        results.add(
+            newMovieSearchResponse(title, "$mainUrl/api/movies/show.php?id=$id", TvType.Movie) {
+                this.posterUrl = fixUrlNull(item.poster)
+            }
+        )
+    }
+
+    dataObj.anime?.data?.forEach { item ->
+        val id = item.id ?: return@forEach
+        val title = item.titleAr ?: item.titleEn ?: "مجهول"
+        results.add(
+            newAnimeSearchResponse(title, "$mainUrl/api/anime/show.php?id=$id", TvType.Anime) {
+                this.posterUrl = fixUrlNull(item.poster)
+            }
+        )
+    }
+
+    // === تحديد hasMore ===
+    // السيناريو المفضل: السيرفر يُرجع pagination.total_pages
+    val totalPages = parsed.data?.pagination?.totalPages
+    val hasMore = when {
+        totalPages != null -> page < totalPages
+        // سيناريو بديل: إذا أرجع عدداً كاملاً = limit، احتمال وجود صفحة تالية
+        else -> results.size >= 20
+    }
+
+    return SearchPageResult(results, hasMore)
+}
 
     override suspend fun load(url: String): LoadResponse {
         val responseString = appGetUrl(url)
@@ -370,6 +392,7 @@ class OscarTvProvider : MainAPI() {
     data class SearchData(
         @JsonProperty("series") val series: ItemContainer?,
         @JsonProperty("movies") val movies: ItemContainer?,
+          @JsonProperty("pagination") val pagination: PaginationRoot?,
         @JsonProperty("anime") val anime: ItemContainer?
     )
     data class ItemContainer(@JsonProperty("data") val data: List<MediaItem>?)
