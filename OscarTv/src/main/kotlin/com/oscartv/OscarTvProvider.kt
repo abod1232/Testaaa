@@ -180,67 +180,87 @@ override suspend fun search(query: String): List<SearchResponse>? {
     return search(query, 1)?.items
 }
 
-override suspend fun search(query: String, page: Int): SearchResponseList? = coroutineScope {
+override suspend fun search(query: String, page: Int): SearchResponseList? {
+    val allResults = mutableListOf<SearchResponse>()
+    var anyHasMore = false
+
+    // ابحث في كل قسم على حدة (مثل Python)
+    val sections = listOf(
+        Triple("/api/movies/", TvType.Movie, "movies"),
+        Triple("/api/series/", TvType.TvSeries, "series"),
+        Triple("/api/anime/", TvType.Anime, "anime")
+    )
+
+    for ((path, type, _) in sections) {
+        val (items, hasMore) = searchSection(path, query, page, type)
+        allResults.addAll(items)
+        if (hasMore) anyHasMore = true
+    }
+
+    return newSearchResponseList(allResults, anyHasMore)
+}
+
+// بحث في قسم واحد مع pagination حقيقي (نسخة من search_anime_all_pages)
+private suspend fun searchSection(
+    path: String,
+    query: String,
+    page: Int,
+    type: TvType
+): Pair<List<SearchResponse>, Boolean> {
     val responseString = try {
         appGet(
-            "/api/search/all.php",
+            path,
             mapOf(
-                "q" to query,
-                "limit" to "20",
+                "search" to query,
                 "page" to page.toString(),
-                "app_version" to "19"
+                "limit" to "20"
             )
         )
     } catch (e: Exception) {
-        return@coroutineScope newSearchResponseList(emptyList(), false)
+        return Pair(emptyList(), false)
     }
 
     val parsed = try {
-        parseJson<SearchRoot>(responseString)
+        parseJson<SectionListRoot>(responseString)
     } catch (e: Exception) {
-        return@coroutineScope newSearchResponseList(emptyList(), false)
+        return Pair(emptyList(), false)
     }
 
-    val dataObj = parsed.data ?: return@coroutineScope newSearchResponseList(emptyList(), false)
-    val finalResults = mutableListOf<SearchResponse>()
+    val data = parsed.data ?: return Pair(emptyList(), false)
+    val results = mutableListOf<SearchResponse>()
 
-    dataObj.series?.data?.forEach { item ->
-        val id = item.id ?: return@forEach
+    for (item in data) {
+        val id = item.id ?: continue
         val title = item.titleAr ?: item.titleEn ?: "مجهول"
-        finalResults.add(
-            newTvSeriesSearchResponse(title, "$mainUrl/api/series/show.php?id=$id", TvType.TvSeries) {
-                this.posterUrl = fixUrlNull(item.poster)
+        val poster = fixUrlNull(item.poster)
+        val detailUrl = when (type) {
+            TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
+            TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
+            else -> "$mainUrl/api/series/show.php?id=$id"
+        }
+        val searchResponse = when (type) {
+            TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
+                this.posterUrl = poster
             }
-        )
+            TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
+                this.posterUrl = poster
+            }
+            else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
+                this.posterUrl = poster
+            }
+        }
+        results.add(searchResponse)
     }
 
-    dataObj.movies?.data?.forEach { item ->
-        val id = item.id ?: return@forEach
-        val title = item.titleAr ?: item.titleEn ?: "مجهول"
-        finalResults.add(
-            newMovieSearchResponse(title, "$mainUrl/api/movies/show.php?id=$id", TvType.Movie) {
-                this.posterUrl = fixUrlNull(item.poster)
-            }
-        )
-    }
-
-    dataObj.anime?.data?.forEach { item ->
-        val id = item.id ?: return@forEach
-        val title = item.titleAr ?: item.titleEn ?: "مجهول"
-        finalResults.add(
-            newAnimeSearchResponse(title, "$mainUrl/api/anime/show.php?id=$id", TvType.Anime) {
-                this.posterUrl = fixUrlNull(item.poster)
-            }
-        )
-    }
-
-    val totalPages = parsed.data?.pagination?.totalPages
+    // hasMore من pagination.total_pages (مثل Python)
+    val totalPages = parsed.pagination?.totalPages
     val hasMore = when {
         totalPages != null -> page < totalPages
-        else -> finalResults.size >= 20
+        // احتياط: إذا رجع عدد كامل، قد توجد صفحة تالية
+        else -> data.size >= 20
     }
 
-    newSearchResponseList(finalResults, hasMore)
+    return Pair(results, hasMore)
 }
 
     override suspend fun load(url: String): LoadResponse {
@@ -424,6 +444,10 @@ data class PaginationRoot(
         @JsonProperty("id") val id: Int?,
         @JsonProperty("episode_number") val episodeNumber: Int?
     )
+    data class SectionListRoot(
+    @JsonProperty("data") val data: List<MediaItem>?,
+    @JsonProperty("pagination") val pagination: PaginationRoot?
+)
 
     data class EpisodeDetailRoot(@JsonProperty("data") val data: EpisodeDetailData?)
     data class EpisodeDetailData(@JsonProperty("watch_links") val watchLinks: List<WatchLink>?)
