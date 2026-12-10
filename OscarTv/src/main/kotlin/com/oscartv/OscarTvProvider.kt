@@ -30,6 +30,7 @@ class OscarTvProvider : MainAPI() {
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
 
+    // 1. خوارزمية التوقيع (IronGuard)
     private fun generateSignature(path: String, ts: String, nonce: String): String {
         val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
         val xor1 = part1.map { (it.toInt() xor "OscarTV"[it % 7].toInt()).toByte() }.toByteArray()
@@ -74,6 +75,78 @@ class OscarTvProvider : MainAPI() {
         return app.get(url, headers = headers).text
     }
 
+    // 2. الصفحة الرئيسية (Home Page)
+    override val mainPage = mainPageOf(
+        "/api/v2/home.php" to "الرئيسية",
+        "/api/movies/?page=" to "الأفلام",
+        "/api/series/?page=" to "المسلسلات",
+        "/api/anime/?page=" to "الأنمي"
+    )
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val path = request.data
+        val results = mutableListOf<SearchResponse>()
+
+        try {
+            if (path == "/api/v2/home.php") {
+                val responseString = appGet(path, mapOf("app_version" to "19"))
+                val parsed = parseJson<HomeRoot>(responseString)
+
+                parsed.data?.sections?.forEach { section ->
+                    section.items?.forEach { item ->
+                        val id = item.id ?: item.itemId ?: return@forEach
+                        val title = item.titleAr ?: item.titleEn ?: item.seriesTitle ?: "مجهول"
+                        val poster = fixUrlNull(item.poster ?: item.seriesPoster ?: item.banner)
+                        val type = when (item.itemType) {
+                            "movie" -> TvType.Movie
+                            "anime" -> TvType.Anime
+                            else -> TvType.TvSeries
+                        }
+                        val detailUrl = when (type) {
+                            TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
+                            TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
+                            else -> "$mainUrl/api/series/show.php?id=$id"
+                        }
+                        results.add(
+                            newTvSeriesSearchResponse(title, detailUrl, type) {
+                                this.posterUrl = poster
+                            }
+                        )
+                    }
+                }
+            } else {
+                val fullPath = "$path$page&limit=20"
+                val responseString = appGet(fullPath)
+                val parsed = parseJson<GenericListRoot>(responseString)
+
+                val type = when {
+                    path.contains("movies") -> TvType.Movie
+                    path.contains("anime") -> TvType.Anime
+                    else -> TvType.TvSeries
+                }
+
+                parsed.data?.forEach { item ->
+                    val id = item.id ?: return@forEach
+                    val title = item.titleAr ?: item.titleEn ?: "مجهول"
+                    val poster = fixUrlNull(item.poster)
+                    val detailUrl = when (type) {
+                        TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
+                        TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
+                        else -> "$mainUrl/api/series/show.php?id=$id"
+                    }
+                    results.add(
+                        newTvSeriesSearchResponse(title, detailUrl, type) {
+                            this.posterUrl = poster
+                        }
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+
+        return newHomePageResponse(request.name, results)
+    }
+
+    // 3. البحث (Search)
     override suspend fun search(query: String): List<SearchResponse> {
         val responseString = appGet("/api/search/all.php", mapOf("q" to query, "limit" to "10", "app_version" to "19"))
         val parsed = try {
@@ -118,6 +191,7 @@ class OscarTvProvider : MainAPI() {
         return results
     }
 
+    // 4. جلب التفاصيل والحلقات (Load)
     override suspend fun load(url: String): LoadResponse {
         val responseString = app.get(url).text
         val parsed = parseJson<DetailRoot>(responseString)
@@ -128,6 +202,7 @@ class OscarTvProvider : MainAPI() {
         val description = data.story
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
+
         if (isMovie) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
                 this.posterUrl = poster
@@ -136,6 +211,7 @@ class OscarTvProvider : MainAPI() {
         }
 
         val episodes = mutableListOf<Episode>()
+
         if (isAnime) {
             val seasons: List<SeasonItem> = data.seasons ?: emptyList()
             for (season in seasons) {
@@ -179,6 +255,7 @@ class OscarTvProvider : MainAPI() {
                 }
             }
         }
+
         val tvType = if (isAnime) TvType.Anime else TvType.TvSeries
 
         return newTvSeriesLoadResponse(title, url, tvType, episodes) {
@@ -187,6 +264,7 @@ class OscarTvProvider : MainAPI() {
         }
     }
 
+    // 5. استخراج الروابط (Load Links)
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -232,6 +310,27 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
+
+    // هياكل البيانات (Data Classes)
+    data class HomeRoot(@JsonProperty("data") val data: HomeData?)
+    data class HomeData(@JsonProperty("sections") val sections: List<HomeSection>?)
+    data class HomeSection(
+        @JsonProperty("title_ar") val titleAr: String?,
+        @JsonProperty("items") val items: List<HomeItem>?
+    )
+    data class HomeItem(
+        @JsonProperty("id") val id: Int?,
+        @JsonProperty("item_id") val itemId: Int?,
+        @JsonProperty("title_ar") val titleAr: String?,
+        @JsonProperty("title_en") val titleEn: String?,
+        @JsonProperty("series_title") val seriesTitle: String?,
+        @JsonProperty("item_type") val itemType: String?,
+        @JsonProperty("poster") val poster: String?,
+        @JsonProperty("series_poster") val seriesPoster: String?,
+        @JsonProperty("banner") val banner: String?
+    )
+    data class GenericListRoot(@JsonProperty("data") val data: List<MediaItem>?)
+
     data class SearchRoot(@JsonProperty("data") val data: SearchData?)
     data class SearchData(
         @JsonProperty("series") val series: ItemContainer?,
