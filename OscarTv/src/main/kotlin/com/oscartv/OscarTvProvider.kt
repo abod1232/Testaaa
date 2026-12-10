@@ -32,8 +32,6 @@ class OscarTvProvider : MainAPI() {
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
 
-    // ==================== Helpers ====================
-
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
         for (i in data.indices) {
@@ -83,8 +81,6 @@ class OscarTvProvider : MainAPI() {
         return fixUrlNull(p)
     }
 
-    // ==================== HTTP ====================
-
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -126,8 +122,6 @@ class OscarTvProvider : MainAPI() {
             }
         return appGet(path, params)
     }
-
-    // ==================== Main Page ====================
 
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
@@ -197,8 +191,6 @@ class OscarTvProvider : MainAPI() {
 
         return newHomePageResponse(request.name, results)
     }
-
-    // ==================== Search (infinite scroll) ====================
 
     override suspend fun search(query: String): List<SearchResponse>? {
         return search(query, 1)?.items
@@ -285,8 +277,6 @@ class OscarTvProvider : MainAPI() {
         return Pair(results, hasMore)
     }
 
-    // ==================== Load (detail + episodes) ====================
-
     override suspend fun load(url: String): LoadResponse {
         val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
@@ -298,8 +288,6 @@ class OscarTvProvider : MainAPI() {
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
         val rating = ratingToFloat10(data.rating)
-
-        // الوسوم: استخراج آمن للتصنيفات سواء كانت نصوصاً أو كائنات (Objects)
         val tags = mutableListOf<String>()
         data.genres?.forEach { item ->
             val name = when (item) {
@@ -312,8 +300,6 @@ class OscarTvProvider : MainAPI() {
         data.releaseYear?.let { tags.add(it) }
         data.ageRating?.let { tags.add(it) }
         data.countryName?.let { tags.add(it) }
-
-        // الممثلون
         val actors: List<ActorData>? = data.actors?.mapNotNull { a ->
             val n = a.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val img = imgUrl(a.photo) ?: "defaultImages/not_available.jpg"
@@ -417,8 +403,6 @@ class OscarTvProvider : MainAPI() {
         }
     }
 
-    // ==================== Load Links ====================
-
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -468,8 +452,6 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
-
-    // ==================== Data Classes ====================
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeRoot(@JsonProperty("data") val data: HomeData?)
