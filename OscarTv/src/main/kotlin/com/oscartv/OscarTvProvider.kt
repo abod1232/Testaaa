@@ -24,8 +24,6 @@ class OscarTvProvider : MainAPI() {
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
-
-    // توليد التوقيع (IronGuard Signature)
     private fun generateSignature(path: String, ts: String, nonce: String): String {
         val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
         val xor1 = part1.map { (it.toInt() xor "OscarTV"[it % 7].toInt()).toByte() }.toByteArray()
@@ -75,8 +73,6 @@ class OscarTvProvider : MainAPI() {
         val dataObj = json["data"]?.jsonObject ?: return emptyList()
 
         val results = mutableListOf<SearchResponse>()
-
-        // معالجة المسلسلات
         val seriesArr = dataObj["series"]?.jsonObject?.get("data"]?.jsonArray
         seriesArr?.forEach { element ->
             val item = element.jsonObject
@@ -85,8 +81,6 @@ class OscarTvProvider : MainAPI() {
             val poster = mainUrl + (item["poster"]?.contentOrNull ?: "")
             results.add(TvSeriesSearchResponse(title, "$mainUrl/api/series/show.php?id=$id", this.name, TvType.TvSeries, poster, null, null))
         }
-
-        // معالجة الأنمي
         val animeArr = dataObj["anime"]?.jsonObject?.get("data"]?.jsonArray
         animeArr?.forEach { element ->
             val item = element.jsonObject
