@@ -1,741 +1,369 @@
 package com.oscartv
 
 import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import com.fasterxml.jackson.annotation.JsonProperty
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties
-import java.net.URLDecoder
-import java.net.URLEncoder
-import java.security.MessageDigest
-import java.util.UUID
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 
 class OscarTvProvider : MainAPI() {
 
     override var name = "Oscar TV"
-    override var mainUrl = "https://brightpebblenorthfield.shop"
+    override var mainUrl = "https://ostv-11-11.xyz"
     override var lang = "ar"
     override val hasMainPage = true
     override val hasDownloadSupport = true
-    override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime)
+    override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime, TvType.Live)
 
     companion object {
-        private const val PLAY_UA = "TDMuaHLS990"
-        private const val DEFAULT_COOKIE = "ot=itpud5t.OUQB-Kb-taxmpyChVBpTjE94NpU"
+        private const val STEP1 = "https://flech.tn/scrapefinal/dramabox/step1_prepare_oscar.php"
+        private const val PLAY_UA = "TDMuaHLS99"
+        private val json = Json { ignoreUnknownKeys = true }
     }
 
-    private val attestationHash = "6e2fcda8631eb49ebcba4ca8ef4c597abe84654c7d3e8096db32bdd21ecf763f"
-    private val pkgName = "com.drama.mp4"
-    private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
-    private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
-
-    private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
-        val out = ByteArray(data.size)
-        for (i in data.indices) {
-            out[i] = (data[i].toInt() xor key[i % key.size].toInt()).toByte()
+    private fun JsonObject.str(vararg keys: String): String? {
+        for (k in keys) {
+            val v = this[k]?.let { try { it.jsonPrim() } catch (_: Exception) { null } }
+            if (!v.isNullOrBlank() && v != "null") return v
         }
-        return out
+        return null
     }
 
-    private fun generateSignature(path: String, ts: String, nonce: String): String {
-        val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
-        val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
-        val rev1 = xor1.reversedArray()
-        val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
+    private fun Any?.jsonPrim(): String? = try {
+        (this as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+    } catch (_: Exception) { null }
 
-        var h = MessageDigest.getInstance("SHA-256").digest(xor2)
-        h = MessageDigest.getInstance("SHA-256").digest(h)
-        h = MessageDigest.getInstance("SHA-256").digest(h)
+    private fun JsonObject.int(key: String): Int? = str(key)?.toDoubleOrNull()?.toInt()
 
-        val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
+    /** CDN guard redirects playback to a 1-min "تنوية" notice without this cookie (from deep_link) */
+    private fun JsonObject.playCookie(): String? = try {
+        str("deep_link")?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
+            ?.substringBefore("&")?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+    } catch (_: Exception) { null }
 
-        val ipad = ByteArray(64) { 0x36 }
-        val opad = ByteArray(64) { 0x5c }
-        for (i in h.indices) {
-            ipad[i] = (h[i].toInt() xor 0x36).toByte()
-            opad[i] = (h[i].toInt() xor 0x5c).toByte()
+    private fun JsonObject.arr(key: String): List<JsonObject> =
+        ((this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }) ?: emptyList()
+
+    /** flech.tn computes fresh X-Iron-* headers per URL -> required for every API call */
+    private suspend fun call(path: String): JsonObject? = try {
+        val url = "$mainUrl/$path"
+        val h = json.parseToJsonElement(
+            app.post(
+                STEP1,
+                headers = mapOf(
+                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+                    "Content-Type" to "application/x-www-form-urlencoded",
+                ),
+                data = mapOf("url" to url),
+            ).text
+        ).let { (it as? JsonObject)?.get("headers") as? JsonObject }
+        if (h == null) return null
+        val headers = h.entries.mapNotNull { (k, v) ->
+            (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it }
+        }.filter { it.first !in setOf("Host", "Connection") }.toMap()
+        (app.get(url, headers = headers).text).jsonObjectSafe()
+    } catch (_: Exception) { null }
+
+    private fun String.jsonObjectSafe(): JsonObject? = try {
+        json.parseToJsonElement(this) as? JsonObject
+    } catch (_: Exception) { null }
+
+    private fun JsonObject.data(): JsonObject? = this["data"] as? JsonObject
+    private fun JsonObject.dataArr(): List<JsonObject> =
+        ((this["data"] as? JsonArray)?.mapNotNull { it as? JsonObject }) ?: emptyList()
+
+    // ---------- cards ----------
+
+    private fun JsonObject.toSearch(tvType: TvType): SearchResponse? {
+        val id = int("id") ?: return null
+        val title = str("title_ar", "title_en", "name") ?: return null
+        val poster = str("poster")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+        return if (tvType == TvType.Movie) {
+            newMovieSearchResponse(title, "oscar://movie/$id", TvType.Movie) { this.posterUrl = poster }
+        } else {
+            val kind = if (tvType == TvType.Anime) "anime" else "serie"
+            newTvSeriesSearchResponse(title, "oscar://$kind/$id", tvType) { this.posterUrl = poster }
         }
-
-        val inner = MessageDigest.getInstance("SHA-256").digest(ipad + payload)
-        val finalHash = MessageDigest.getInstance("SHA-256").digest(opad + inner)
-        return finalHash.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
-    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+    private suspend fun list(path: String, tvType: TvType): List<SearchResponse> =
+        call(path)?.dataArr()?.mapNotNull { it.toSearch(tvType) } ?: emptyList()
 
-    /** تحويل التقييم بأمان وبناء كائن Score المتوافق مع كلاودستريم */
-    private fun ratingToScore(s: Any?): Score? {
-        val ratingFloat = s?.toString()?.toFloatOrNull() ?: return null
-        return if (ratingFloat > 0f) Score.from10(ratingFloat) else null
-    }
+    private suspend fun searchOne(pathPrefix: String, query: String, tvType: TvType): List<SearchResponse> =
+        call("$pathPrefix/?page=1&limit=20&search=${java.net.URLEncoder.encode(query, "UTF-8")}")
+            ?.dataArr()?.mapNotNull { it.toSearch(tvType) } ?: emptyList()
 
-    /** أول قيمة غير فارغة من المرشحين، مع fixUrlNull */
-    private fun pickPoster(vararg candidates: String?): String? =
-        candidates.firstOrNull { !it.isNullOrBlank() }?.let { fixUrlNull(it) }
-
-    /** بناء URL كامل لصورة من مسار نسبي */
-    private fun imgUrl(path: String?): String? {
-        if (path.isNullOrBlank()) return null
-        val p = if (path.startsWith("http")) path else "$mainUrl$path"
-        return fixUrlNull(p)
-    }
-
-    private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
-        val ts = (System.currentTimeMillis() / 1000).toString()
-        val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
-        val basePath = path.substringBefore("?")
-        val signPath = if (basePath.startsWith("/")) basePath else "/$basePath"
-        val sig = generateSignature(signPath, ts, nonce)
-        val existingQuery = path.substringAfter("?", "").takeIf { it.isNotBlank() }
-        val queryParts = mutableListOf<String>()
-        existingQuery?.let { queryParts.add(it) }
-        queryParams?.forEach { (k, v) -> queryParts.add("${enc(k)}=${enc(v)}") }
-        val queryString = if (queryParts.isEmpty()) "" else "?" + queryParts.joinToString("&")
-
-        val url = if (path.startsWith("http")) path else "$mainUrl$signPath$queryString"
-        val headers = mapOf(
-            "authorization" to "Bearer $authToken",
-            "x-device-id" to deviceId,
-            "x-iron-sig" to sig,
-            "x-iron-ts" to ts,
-            "x-iron-nonce" to nonce,
-            "user-agent" to "okhttp/4.12.0"
-        )
-        return app.get(url, headers = headers).text
-    }
-
-    private suspend fun appGetUrl(fullUrl: String): String {
-        if (!fullUrl.startsWith(mainUrl)) {
-            return app.get(fullUrl).text
-        }
-        val rel = fullUrl.removePrefix(mainUrl)
-        val path = rel.substringBefore("?")
-        val queryPart = rel.substringAfter("?", "").takeIf { it.isNotBlank() }
-        val params = queryPart
-            ?.split("&")
-            ?.filter { it.isNotBlank() }
-            ?.associate {
-                val k = it.substringBefore("=")
-                val v = it.substringAfter("=", "")
-                k to URLDecoder.decode(v, "UTF-8")
-            }
-        return appGet(path, params)
-    }
+    // ---------- catalog ----------
 
     override val mainPage = mainPageOf(
-        "/api/v2/home.php" to "الرئيسية",
-        "/api/movies/?page=" to "الأفلام",
-        "/api/series/?page=" to "المسلسلات",
-        "/api/anime/?page=" to "الأنمي"
+        "movies_top" to "رائج اليوم",
+        "latest_episodes" to "أحدث الحلقات",
+        "armovies" to "أحدث الأفلام العربية",
+        "arseries" to "أحدث الإضافات العربية",
+        "oscar://movies/" to "أفلام",
+        "oscar://series/" to "مسلسلات",
+        "oscar://anime/" to "أنمي",
+        "oscar://channels/" to "قنوات مباشرة",
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val path = request.data
-        if (path == "/api/v2/home.php") {
-            if (page > 1) return newHomePageResponse(emptyList(), hasNext = false)
-
-            val homePageLists = mutableListOf<HomePageList>()
-            val responseString = appGet(path, mapOf("app_version" to "19"))
-            val homeRoot = try { parseJson<HomeRoot>(responseString) } catch (_: Exception) { null }
-            val banners = homeRoot?.data?.banners?.mapNotNull { b ->
-                val id = b.itemId ?: b.id ?: return@mapNotNull null
-                val type = if (b.itemType == "movie") TvType.Movie else TvType.TvSeries
-                val title = b.titleAr ?: b.titleEn ?: "مجهول"
-                val poster = pickPoster(b.banner, b.poster)
-                val detailUrl = if (type == TvType.Movie) "$mainUrl/api/movies/show.php?id=$id" else "$mainUrl/api/series/show.php?id=$id"
-
-                newTvSeriesSearchResponse(title, detailUrl, type) {
-                    this.posterUrl = poster
-                    this.year = b.releaseYear?.toString()?.toIntOrNull()
-                    this.score = ratingToScore(b.rating)
-                }
-            } ?: emptyList()
-
-            if (banners.isNotEmpty()) {
-                homePageLists.add(HomePageList("المميز", banners, isHorizontalImages = true))
-            }
-            homeRoot?.data?.sections?.forEach { section ->
-                val sectionTitle = section.titleAr?.takeIf { it.isNotBlank() } ?: section.titleEn ?: return@forEach
-                val secType = section.sectionType ?: ""
-                if (secType == "today_matches" || secType == "promo_banner_section" || secType == "promo_cards_row") {
-                    return@forEach
-                }
-
-                val sectionItems = section.items?.mapNotNull { item ->
-                    if (item.itemType == "content_list") return@mapNotNull null
-
-                    val id = item.itemId ?: item.id ?: return@mapNotNull null
-                    val isEpisode = secType == "latest_episodes" || item.episodeNumber != null
-
-                    if (isEpisode) {
-                        val epNum = item.episodeNumber ?: 1
-                        val sNum = item.seasonNumber ?: 1
-                        val sTitle = item.seriesTitle ?: "حلقة"
-                        val title = "$sTitle - م$sNum ح$epNum"
-                        val poster = pickPoster(item.thumbnail, item.seriesPoster, item.poster, item.seriesBanner)
-                        val detailUrl = "$mainUrl/api/episodes/show.php?id=$id"
-
-                        newMovieSearchResponse(title, detailUrl, TvType.TvSeries) {
-                            this.posterUrl = poster
-                            this.score = ratingToScore(item.rating)
+        val data = request.data
+        val items: List<SearchResponse> = when {
+            data == "movies_top" || data == "latest_episodes" || data == "armovies" || data == "arseries" -> {
+                if (page > 1) emptyList() else {
+                    val home = call("api/v2/home.php?app_version=15") ?: return newHomePageResponse(request.name, emptyList())
+                    val sections = (home["data"] as? JsonObject)?.arr("sections") ?: emptyList()
+                    val sec = when (data) {
+                        "armovies" -> sections.firstOrNull {
+                            it.str("section_type") == "movies" &&
+                                ((it["content_filters"] as? JsonObject)?.int("category_id") == 3 || it.str("title_ar") == "أحدث الأفلام العربية")
                         }
-                    } else {
-                        val isMovie = secType.contains("movies") || item.itemType == "movie" || secType.contains("wrestling")
-                        val isAnime = secType.contains("anime") || item.itemType == "anime"
-                        val type = when {
-                            isMovie -> TvType.Movie
-                            isAnime -> TvType.Anime
-                            else -> TvType.TvSeries
+                        "arseries" -> sections.firstOrNull {
+                            it.str("section_type") == "latest_additions" &&
+                                (it.int("content_category_filter") == 1 || it.str("title_ar") == "أحدث الإضافات العربية")
                         }
-                        val title = item.titleAr ?: item.titleEn ?: item.seriesTitle ?: "مجهول"
-                        val poster = pickPoster(item.poster, item.seriesPoster, item.thumbnail, item.bgImage, item.banner)
-                        val detailUrl = when (type) {
-                            TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
-                            TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
-                            else -> "$mainUrl/api/series/show.php?id=$id"
+                        else -> sections.firstOrNull { it.str("section_type") == data }
+                    } ?: return newHomePageResponse(request.name, emptyList())
+                    sec.arr("items").mapNotNull { o ->
+                        if (o.containsKey("home_team")) return@mapNotNull null
+                        val id = o.int("item_id") ?: o.int("id") ?: return@mapNotNull null
+                        val sTitle = o.str("series_title")
+                        if (sTitle != null && o.containsKey("season_id")) {
+                            val sn = o.int("season_number") ?: 1
+                            val ep = o.int("episode_number") ?: 0
+                            val epPoster = o.str("series_poster", "series_banner")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+                            return@mapNotNull newMovieSearchResponse(
+                                if (sn > 1) "$sTitle — م$sn:ح$ep" else "$sTitle — حلقة $ep",
+                                "oscar://ep/$id", TvType.Movie
+                            ) { this.posterUrl = epPoster }
                         }
-
-                        when (type) {
-                            TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
-                                this.posterUrl = poster
-                                this.year = item.releaseYear?.toString()?.toIntOrNull()
-                                this.score = ratingToScore(item.rating)
-                            }
-                            TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
-                                this.posterUrl = poster
-                                this.year = item.releaseYear?.toString()?.toIntOrNull()
-                                this.score = ratingToScore(item.rating)
-                            }
-                            else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
-                                this.posterUrl = poster
-                                this.year = item.releaseYear?.toString()?.toIntOrNull()
-                                this.score = ratingToScore(item.rating)
-                            }
+                        val itemType = o.str("item_type") ?: if (o.containsKey("episode_count")) "serie" else "movie"
+                        val title = o.str("title_ar", "title_en") ?: return@mapNotNull null
+                        val poster = o.str("poster", "image")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+                        when (itemType) {
+                            "movie" -> newMovieSearchResponse(title, "oscar://movie/$id", TvType.Movie) { this.posterUrl = poster }
+                            "anime" -> newTvSeriesSearchResponse(title, "oscar://anime/$id", TvType.Anime) { this.posterUrl = poster }
+                            else -> newTvSeriesSearchResponse(title, "oscar://serie/$id", TvType.TvSeries) { this.posterUrl = poster }
                         }
                     }
+                }
+            }
+            data.startsWith("oscar://movies/") -> list("api/movies/?page=$page&limit=20", TvType.Movie)
+            data.startsWith("oscar://series/") -> list("api/series/?page=$page&limit=20", TvType.TvSeries)
+            data.startsWith("oscar://anime/") -> list("api/anime/?page=$page&limit=20&anime_type=tv,ova,ona,special,movie", TvType.Anime)
+            data.startsWith("oscar://channels/") ->
+                call("api/channels/?page=$page&limit=20")?.dataArr()?.mapNotNull { o ->
+                    val id = o.int("id") ?: return@mapNotNull null
+                    val chName = o.str("name") ?: return@mapNotNull null
+                    val logo = o.str("logo")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+                    newTvSeriesSearchResponse(chName, "oscar://channel/$id", TvType.Live) { this.posterUrl = logo }
                 } ?: emptyList()
-
-                if (sectionItems.isNotEmpty()) {
-                    val isHorizontal = secType == "latest_episodes" || secType.contains("spotlight")
-                    homePageLists.add(HomePageList(sectionTitle, sectionItems, isHorizontalImages = isHorizontal))
-                }
-            }
-
-            return newHomePageResponse(homePageLists, hasNext = false)
+            else -> emptyList()
         }
-        val fullPath = "$path$page&limit=20"
-        val responseString = appGet(fullPath)
-        val parsed = parseJson<GenericListRoot>(responseString)
-
-        val forcedType = when {
-            path.contains("movies") -> TvType.Movie
-            path.contains("anime") -> TvType.Anime
-            else -> TvType.TvSeries
-        }
-
-        val results = parsed.data?.mapNotNull { item ->
-            val id = item.itemId ?: item.id ?: return@mapNotNull null
-            val title = item.titleAr ?: item.titleEn ?: item.seriesTitle ?: "مجهول"
-            val poster = pickPoster(item.poster, item.seriesPoster, item.thumbnail, item.banner, item.seriesBanner)
-            val detailUrl = when (forcedType) {
-                TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
-                TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
-                else -> "$mainUrl/api/series/show.php?id=$id"
-            }
-            when (forcedType) {
-                TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
-                    this.posterUrl = poster
-                    this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = ratingToScore(item.rating)
-                }
-                TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
-                    this.posterUrl = poster
-                    this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = ratingToScore(item.rating)
-                }
-                else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
-                    this.posterUrl = poster
-                    this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = ratingToScore(item.rating)
-                }
-            }
-        } ?: emptyList()
-
-        val hasMore = (parsed.pagination?.totalPages?.let { page < it }) ?: (results.size >= 20)
-        return newHomePageResponse(request.name, results, hasNext = hasMore)
+        return newHomePageResponse(request.name, items)
     }
 
-    override suspend fun search(query: String): List<SearchResponse>? {
-        return search(query, 1)?.items
+    // ---------- search ----------
+
+    override suspend fun search(query: String): List<SearchResponse> {
+        val q = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        if (q.isBlank()) return emptyList()
+        return coroutineScope {
+            listOf(
+                async { searchOne("api/movies", query, TvType.Movie) },
+                async { searchOne("api/series", query, TvType.TvSeries) },
+                async { searchOne("api/anime", query, TvType.Anime) },
+            ).awaitAll().flatten()
+        }.distinctBy { it.url }
     }
 
-    override suspend fun search(query: String, page: Int): SearchResponseList? {
-        val allResults = mutableListOf<SearchResponse>()
-        var anyHasMore = false
-        val sections = listOf(
-            Triple("/api/movies/", TvType.Movie, "movies"),
-            Triple("/api/series/", TvType.TvSeries, "series"),
-            Triple("/api/anime/", TvType.Anime, "anime")
-        )
+    // ---------- load ----------
 
-        for ((path, type, _) in sections) {
-            val (items, hasMore) = searchSection(path, query, page, type)
-            allResults.addAll(items)
-            if (hasMore) anyHasMore = true
-        }
+    private fun JsonObject.poster2(): String? = str("poster")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
 
-        return newSearchResponseList(allResults, anyHasMore)
-    }
+    override suspend fun load(url: String): LoadResponse? {
+        if (!url.contains("oscar://")) return null
+        val parts = url.substringAfter("oscar://").split("/")
+        val kind = parts.firstOrNull() ?: return null
+        val id = parts.getOrNull(1) ?: return null
 
-    private suspend fun searchSection(
-        path: String,
-        query: String,
-        page: Int,
-        type: TvType
-    ): Pair<List<SearchResponse>, Boolean> {
-        val responseString = try {
-            appGet(
-                path,
-                mapOf(
-                    "search" to query,
-                    "page" to page.toString(),
-                    "limit" to "20"
-                )
-            )
-        } catch (e: Exception) {
-            return Pair(emptyList(), false)
-        }
-
-        val parsed = try {
-            parseJson<SectionListRoot>(responseString)
-        } catch (e: Exception) {
-            return Pair(emptyList(), false)
-        }
-
-        val data = parsed.data ?: return Pair(emptyList(), false)
-        val results = mutableListOf<SearchResponse>()
-
-        for (item in data) {
-            val id = item.id ?: continue
-            val title = item.titleAr ?: item.titleEn ?: "مجهول"
-            val poster = pickPoster(item.poster, item.seriesPoster, item.thumbnail, item.banner)
-            val detailUrl = when (type) {
-                TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
-                TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
-                else -> "$mainUrl/api/series/show.php?id=$id"
-            }
-            val scoreObj = ratingToScore(item.rating)
-
-            val searchResponse = when (type) {
-                TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
-                    this.posterUrl = poster
-                    this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = scoreObj
-                }
-                TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
-                    this.posterUrl = poster
-                    this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = scoreObj
-                }
-                else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
-                    this.posterUrl = poster
-                    this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = scoreObj
+        return when {
+            kind == "channel" -> {
+                val ch = call("api/channels/show.php?id=$id")?.data() ?: return null
+                val name = ch.str("name") ?: "Channel $id"
+                val streams = ch.arr("streams")
+                if (streams.isEmpty()) return null
+                val packed = streams.mapNotNull { st ->
+                    val u = st.str("stream_url")?.substringBefore("#") ?: return@mapNotNull null
+                    val q = st.str("quality") ?: ""
+                    "$u::$q"
+                }.joinToString("||")
+                newMovieLoadResponse(name, url, TvType.Live, "oscar://ch/$packed") {
+                    this.posterUrl = ch.str("logo")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
                 }
             }
-            results.add(searchResponse)
-        }
-
-        val totalPages = parsed.pagination?.totalPages
-        val hasMore = when {
-            totalPages != null -> page < totalPages
-            else -> data.size >= 20
-        }
-
-        return Pair(results, hasMore)
-    }
-
-    override suspend fun load(url: String): LoadResponse {
-        if (url.contains("/api/episodes/show.php") || url.contains("/api/anime/episodes/show.php")) {
-            val resp = appGetUrl(url)
-            val epDetail = try { parseJson<EpisodeDetailRoot>(resp) } catch (_: Exception) { null }
-            val title = epDetail?.data?.title?.takeIf { it.isNotBlank() } ?: "الحلقة"
-            val poster = imgUrl(epDetail?.data?.thumbnail) ?: imgUrl(epDetail?.data?.seriesPoster)
-            return newMovieLoadResponse(title, url, TvType.TvSeries, url) {
-                this.posterUrl = poster
-                this.plot = epDetail?.data?.description
+            kind == "movie" -> {
+                val d = call("api/movies/show.php?id=$id")?.data() ?: return null
+                val title = d.str("title_ar", "title_en") ?: return null
+                val tags = d.arr("genres").mapNotNull { it.str("name") }
+                newMovieLoadResponse(title, url, TvType.Movie, "oscar://player/movies/$id") {
+                    this.posterUrl = d.poster2()
+                    this.plot = d.str("story")
+                    this.year = d.int("release_year") ?: d.str("release_date")?.take(4)?.toIntOrNull()
+                    this.tags = tags
+                }
             }
-        }
-
-        val responseString = appGetUrl(url)
-        val parsed = parseJson<DetailRoot>(responseString)
-        val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
-
-        val title = data.titleAr ?: data.titleEn ?: "مجهول"
-        val poster = pickPoster(data.poster, data.banner)
-        val description = data.story
-        val isAnime = url.contains("anime")
-        val isMovie = url.contains("movies")
-        val ratingScore = ratingToScore(data.rating)
-        val tags = mutableListOf<String>()
-        fun addGenre(item: Any?) {
-            when (item) {
-                is String -> {
-                    item.split(",").forEach { g ->
-                        val clean = g.trim()
-                        if (clean.isNotBlank() && !tags.contains(clean)) tags.add(clean)
+            kind == "ep" -> {
+                var d = call("api/episodes/show.php?id=$id")?.data()
+                var anime = false
+                if (d == null) {
+                    d = call("api/anime/episodes/show.php?id=$id")?.data()
+                    anime = true
+                }
+                if (d == null) return null
+                val sTitle = d.str("series_title") ?: d.str("title_ar", "title_en") ?: return null
+                val sn = d.int("season_number") ?: 1
+                val ep = d.int("episode_number") ?: 0
+                newMovieLoadResponse(
+                    if (sn > 1) "$sTitle — م$sn حلقة $ep" else "$sTitle — حلقة $ep",
+                    url, TvType.Movie, "oscar://ep/$anime/$id"
+                ) {
+                    this.posterUrl = d.str("series_poster")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+                    this.plot = d.str("description")
+                }
+            }
+            kind == "serie" || kind == "anime" || kind == "tv" || kind == "TvSeries" || kind == "Anime" -> {
+                val isAnime = kind == "anime" || kind == "Anime"
+                val apiBase = if (isAnime) "api/anime" else "api/series"
+                var d = call("$apiBase/show.php?id=$id")?.data()
+                if (d == null && !isAnime) {
+                    val m = call("api/movies/show.php?id=$id")?.data()
+                    if (m != null) {
+                        return newMovieLoadResponse(
+                            m.str("title_ar", "title_en") ?: return null, url, TvType.Movie, "oscar://player/movies/$id"
+                        ) {
+                            this.posterUrl = m.poster2()
+                            this.plot = m.str("story")
+                            this.year = m.int("release_year") ?: m.str("release_date")?.take(4)?.toIntOrNull()
+                            this.tags = m.arr("genres").mapNotNull { it.str("name") }
+                        }
                     }
                 }
-                is Map<*, *> -> {
-                    val name = (item["name"] ?: item["title"] ?: item["name_ar"] ?: item["name_en"])?.toString()?.trim()
-                    if (!name.isNullOrBlank() && !tags.contains(name)) tags.add(name)
+                if (d == null) return null
+                val title = d.str("title_ar", "title_en", "name") ?: return null
+                val seasons = d.arr("seasons")
+                val episodes = coroutineScope {
+                    seasons.chunked(6).flatMap { batch ->
+                        batch.map { s ->
+                            async {
+                                val sid = s.int("season_id") ?: s.int("id") ?: return@async emptyList<Episode>()
+                                val sn = s.int("season_number") ?: 1
+                                val epPath = if (isAnime) "api/anime/episodes/?season_id=$sid" else "api/episodes/?season_id=$sid"
+                                call(epPath)?.dataArr()?.mapIndexedNotNull { i, e ->
+                                    val epId = e.int("id") ?: return@mapIndexedNotNull null
+                                    val epNum = e.int("episode_number") ?: (i + 1)
+                                    newEpisode(
+                                        url = "oscar://ep/$isAnime/$epId",
+                                        initializer = {
+                                            this.name = "الحلقة $epNum"
+                                            this.season = sn
+                                            this.episode = epNum
+                                            this.posterUrl = e.str("thumbnail")?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+                                        },
+                                        fix = false,
+                                    )
+                                } ?: emptyList()
+                            }
+                        }.awaitAll()
+                    }.flatten()
                 }
-                is List<*> -> {
-                    item.forEach { addGenre(it) }
-                }
-            }
-        }
-        addGenre(data.genres)
-        addGenre(data.genreList)
-
-        data.releaseYear?.toString()?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
-        data.ageRating?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
-        data.countryName?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
-        val actors: List<ActorData>? = data.actors?.mapNotNull { a ->
-            val n = a.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val img = imgUrl(a.photo) ?: "defaultImages/not_available.jpg"
-            ActorData(
-                Actor(name = n, image = img),
-                roleString = a.roleName
-            )
-        }
-
-        val yearInt = data.releaseYear?.toString()?.toIntOrNull()
-
-        if (isMovie) {
-            return newMovieLoadResponse(title, url, TvType.Movie, url) {
-                this.posterUrl = poster
-                this.plot = description
-                this.year = yearInt
-                this.tags = tags
-                this.score = ratingScore
-                this.actors = actors
-            }
-        }
-
-        val episodes = mutableListOf<Episode>()
-
-        if (isAnime) {
-            val seasons: List<SeasonItem> = data.seasons ?: emptyList()
-            for (season in seasons) {
-                val seasonId = season.id ?: continue
-                val epsResponse = appGet(
-                    "/api/anime/episodes/",
-                    mapOf(
-                        "season_id" to seasonId.toString(),
-                        "per_page" to "1000",
-                        "sort" to "desc"
-                    )
-                )
-                val epsParsed = parseJson<EpisodesRoot>(epsResponse)
-                val epsList: List<EpisodeItem> = epsParsed.data ?: emptyList()
-                val seasonFallbackPoster = imgUrl(season.poster) ?: poster
-
-                for (ep in epsList) {
-                    val epId = ep.id ?: continue
-                    val epNum = ep.episodeNumber ?: 1
-                    val epPoster = imgUrl(ep.thumbnail)
-                        ?: imgUrl(ep.seriesPoster)
-                        ?: seasonFallbackPoster
-                    episodes.add(
-                        newEpisode("$mainUrl/api/anime/episodes/show.php?id=$epId") {
-                            this.name = ep.title?.takeIf { it.isNotBlank() } ?: "الحلقة $epNum"
-                            this.episode = epNum
-                            this.posterUrl = epPoster
-                            this.description = ep.description
-                        }
-                    )
+                if (episodes.isEmpty()) return null
+                newTvSeriesLoadResponse(title, url, if (isAnime) TvType.Anime else TvType.TvSeries, episodes) {
+                    this.posterUrl = d.poster2()
+                    this.plot = d.str("story")
+                    this.year = d.str("release_year")?.toIntOrNull() ?: d.int("release_year")
+                    this.tags = d.arr("genres").mapNotNull { it.str("name") }
                 }
             }
-        } else {
-            val seriesId = data.id ?: 0
-            val seasonsResp = appGet("/api/seasons/", mapOf("series_id" to seriesId.toString()))
-            val seasonsParsed = parseJson<SeasonsRoot>(seasonsResp)
-            val seasons: List<SeasonItem> = seasonsParsed.data ?: emptyList()
-
-            for (season in seasons) {
-                val seasonId = season.id ?: continue
-                val epsResp = appGet(
-                    "/api/episodes/",
-                    mapOf(
-                        "season_id" to seasonId.toString(),
-                        "per_page" to "1000"
-                    )
-                )
-                val epsParsed = parseJson<EpisodesRoot>(epsResp)
-                val epsList: List<EpisodeItem> = epsParsed.data ?: emptyList()
-                val seasonFallbackPoster = imgUrl(season.poster) ?: poster
-
-                for (ep in epsList) {
-                    val epId = ep.id ?: continue
-                    val epNum = ep.episodeNumber ?: 1
-                    val epPoster = imgUrl(ep.thumbnail)
-                        ?: imgUrl(ep.seriesPoster)
-                        ?: seasonFallbackPoster
-                    episodes.add(
-                        newEpisode("$mainUrl/api/episodes/show.php?id=$epId") {
-                            this.name = ep.title?.takeIf { it.isNotBlank() } ?: "الحلقة $epNum"
-                            this.episode = epNum
-                            this.posterUrl = epPoster
-                            this.description = ep.description
-                        }
-                    )
-                }
-            }
-        }
-
-        val tvType = if (isAnime) TvType.Anime else TvType.TvSeries
-
-        return newTvSeriesLoadResponse(title, url, tvType, episodes) {
-            this.posterUrl = poster
-            this.plot = description
-            this.year = yearInt
-            this.tags = tags
-            this.score = ratingScore
-            this.actors = actors
+            else -> null
         }
     }
+
+    // ---------- links ----------
 
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
+        callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        val resp = appGetUrl(data)
-        val parsed = parseJson<EpisodeDetailRoot>(resp)
-        val watchLinks: List<WatchLink> = parsed.data?.watchLinks ?: return false
+        var got = false
+        val seen = HashSet<String>()
 
-        for (link in watchLinks) {
-            val u = link.url ?: continue
-            val label = link.serverName ?: "Server"
-            val qualityStr = link.quality ?: ""
-
-            val extractedCookie = link.deepLink?.substringAfter("cookies=", "")
-                ?.takeIf { it.isNotBlank() }
-                ?.substringBefore("&")
-                ?.let {
-                    try { URLDecoder.decode(it, "UTF-8") } catch (_: Exception) { null }
+        suspend fun emit(u0: String, label: String, quality: String?, cookie: String? = null) {
+            if (!u0.startsWith("http")) return
+            var u = u0
+            if (u.contains("newcdn.seriesmp4.com")) {
+                u = try {
+                    val body = app.get(u0, headers = mapOf("User-Agent" to PLAY_UA)).text
+                    Regex("src=\"(https://downloader\\.disk\\.yandex\\.ru[^\"]+)\"")
+                        .find(body)?.groupValues?.get(1)?.replace("&" + "amp;", "&") ?: return
+                } catch (_: Exception) { return }
+            }
+            if (!seen.add(u)) return
+            callback(
+                newExtractorLink(
+                    name,
+                    listOfNotNull(label, quality?.takeIf { it.isNotBlank() && it != "متعدد" }).joinToString(" "),
+                    u,
+                    if (u.contains(".mp4")) ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8,
+                ) {
+                    this.headers = if (cookie.isNullOrBlank()) mapOf("User-Agent" to PLAY_UA)
+                    else mapOf("User-Agent" to PLAY_UA, "Cookie" to cookie)
+                    this.quality = quality?.replace("p", "")?.toIntOrNull()
+                        ?.let { q -> Qualities.entries.firstOrNull { it.value == q }?.value } ?: Qualities.Unknown.value
                 }
-
-            val finalCookie = if (!extractedCookie.isNullOrBlank()) extractedCookie else DEFAULT_COOKIE
-            val linkType = if (u.contains(".mp4")) ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8
-
-            val linkHeaders = mapOf(
-                "User-Agent" to PLAY_UA,
-                "Cookie" to finalCookie,
-                "Connection" to "Keep-Alive",
-                "Accept-Encoding" to "gzip"
             )
+            got = true
+        }
 
-            val extractor = newExtractorLink(
-                source = this.name,
-                name = listOfNotNull(label, qualityStr.takeIf { it.isNotBlank() && it != "متعدد" })
-                    .joinToString(" "),
-                url = u,
-                type = linkType
-            ) {
-                this.headers = linkHeaders
-                this.quality = qualityStr.replace("p", "").toIntOrNull()
-                    ?.let { q -> Qualities.entries.firstOrNull { it.value == q }?.value }
-                    ?: Qualities.Unknown.value
+        when {
+            data.startsWith("oscar://direct/") -> {
+                emit(data.substringAfter("oscar://direct/"), "Oscar TV", "")
             }
 
-            callback(extractor)
+            data.startsWith("oscar://ch/") -> {
+                data.substringAfter("oscar://ch/").split("||").forEach { entry ->
+                    val (u, q) = entry.split("::", limit = 2).let { it.getOrNull(0) to it.getOrNull(1) }
+                    if (u != null) emit(u, "Oscar TV", q)
+                }
+            }
+
+            data.startsWith("oscar://player/movies/") -> {
+                val id = data.substringAfter("oscar://player/movies/", "")
+                val d = call("api/movies/show.php?id=$id")?.data() ?: return false
+                d.arr("watch_links").forEach { emit(it.str("url") ?: return@forEach, it.str("server_name") ?: "Oscar", it.str("quality"), it.playCookie()) }
+                d.arr("download_links").forEach { emit(it.str("url") ?: return@forEach, "${it.str("server_name") ?: "DL"}", it.str("quality"), it.playCookie()) }
+            }
+
+            data.startsWith("oscar://ep/") -> {
+                val rest = data.substringAfter("oscar://ep/", "")
+                val isAnime = rest.substringBefore("/") == "true"
+                val id = rest.substringAfter("/")
+                val apiBase = if (isAnime) "api/anime/episodes" else "api/episodes"
+                val d = call("$apiBase/show.php?id=$id")?.data() ?: return false
+                d.arr("watch_links").forEach { emit(it.str("url") ?: return@forEach, it.str("server_name") ?: "Oscar", it.str("quality"), it.playCookie()) }
+                d.arr("download_links").forEach { emit(it.str("url") ?: return@forEach, "${it.str("server_name") ?: "DL"}", it.str("quality"), it.playCookie()) }
+            }
         }
-        return true
+        return got
     }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeRoot(
-        @JsonProperty("status") val status: String? = null,
-        @JsonProperty("data") val data: HomeData? = null
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeData(
-        @JsonProperty("banners") val banners: List<HomeBannerItem>? = null,
-        @JsonProperty("sections") val sections: List<HomeSectionItem>? = null
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeBannerItem(
-        @JsonProperty("id") val id: Any? = null,
-        @JsonProperty("item_type") val itemType: String? = null,
-        @JsonProperty("item_id") val itemId: Any? = null,
-        @JsonProperty("title_ar") val titleAr: String? = null,
-        @JsonProperty("title_en") val titleEn: String? = null,
-        @JsonProperty("poster") val poster: String? = null,
-        @JsonProperty("banner") val banner: String? = null,
-        @JsonProperty("rating") val rating: Any? = null,
-        @JsonProperty("release_year") val releaseYear: Any? = null
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeSectionItem(
-        @JsonProperty("id") val id: Any? = null,
-        @JsonProperty("section_type") val sectionType: String? = null,
-        @JsonProperty("title_ar") val titleAr: String? = null,
-        @JsonProperty("title_en") val titleEn: String? = null,
-        @JsonProperty("items") val items: List<HomeMediaItem>? = null
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeMediaItem(
-        @JsonProperty("id") val id: Any? = null,
-        @JsonProperty("item_id") val itemId: Any? = null,
-        @JsonProperty("item_type") val itemType: String? = null,
-        @JsonProperty("title_ar") val titleAr: String? = null,
-        @JsonProperty("title_en") val titleEn: String? = null,
-        @JsonProperty("series_title") val seriesTitle: String? = null,
-        @JsonProperty("poster") val poster: String? = null,
-        @JsonProperty("series_poster") val seriesPoster: String? = null,
-        @JsonProperty("thumbnail") val thumbnail: String? = null,
-        @JsonProperty("banner") val banner: String? = null,
-        @JsonProperty("series_banner") val seriesBanner: String? = null,
-        @JsonProperty("bg_image") val bgImage: String? = null,
-        @JsonProperty("rating") val rating: Any? = null,
-        @JsonProperty("release_year") val releaseYear: Any? = null,
-        @JsonProperty("season_number") val seasonNumber: Int? = null,
-        @JsonProperty("episode_number") val episodeNumber: Int? = null
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class GenericListRoot(
-        @JsonProperty("data") val data: List<MediaItem>?,
-        @JsonProperty("pagination") val pagination: PaginationRoot?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class SectionListRoot(
-        @JsonProperty("data") val data: List<MediaItem>?,
-        @JsonProperty("pagination") val pagination: PaginationRoot?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class SearchRoot(@JsonProperty("data") val data: SearchData?)
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class SearchData(
-        @JsonProperty("series") val series: ItemContainer?,
-        @JsonProperty("movies") val movies: ItemContainer?,
-        @JsonProperty("anime") val anime: ItemContainer?,
-        @JsonProperty("pagination") val pagination: PaginationRoot?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class ItemContainer(@JsonProperty("data") val data: List<MediaItem>?)
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class PaginationRoot(
-        @JsonProperty("total_pages") val totalPages: Int?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class MediaItem(
-        @JsonProperty("id") val id: Any?,
-        @JsonProperty("item_id") val itemId: Any?,
-        @JsonProperty("item_type") val itemType: String?,
-        @JsonProperty("title_ar") val titleAr: String?,
-        @JsonProperty("title_en") val titleEn: String?,
-        @JsonProperty("series_title") val seriesTitle: String?,
-        @JsonProperty("poster") val poster: String?,
-        @JsonProperty("series_poster") val seriesPoster: String?,
-        @JsonProperty("thumbnail") val thumbnail: String?,
-        @JsonProperty("banner") val banner: String?,
-        @JsonProperty("series_banner") val seriesBanner: String?,
-        @JsonProperty("release_year") val releaseYear: Any?,
-        @JsonProperty("rating") val rating: Any?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class DetailRoot(
-        @JsonProperty("data") val data: MediaDetail?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class MediaDetail(
-        @JsonProperty("id") val id: Any?,
-        @JsonProperty("title_ar") val titleAr: String?,
-        @JsonProperty("title_en") val titleEn: String?,
-        @JsonProperty("story") val story: String?,
-        @JsonProperty("poster") val poster: String?,
-        @JsonProperty("banner") val banner: String?,
-        @JsonProperty("rating") val rating: Any?,
-        @JsonProperty("release_year") val releaseYear: Any?,
-        @JsonProperty("age_rating") val ageRating: String?,
-        @JsonProperty("country_name") val countryName: String?,
-        @JsonProperty("genres") val genres: Any?,
-        @JsonProperty("genre_list") val genreList: Any?,
-        @JsonProperty("actors") val actors: List<ActorItem>?,
-        @JsonProperty("seasons") val seasons: List<SeasonItem>?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class ActorItem(
-        @JsonProperty("name") val name: String?,
-        @JsonProperty("photo") val photo: String?,
-        @JsonProperty("role_name") val roleName: String?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class SeasonsRoot(
-        @JsonProperty("data") val data: List<SeasonItem>?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class SeasonItem(
-        @JsonProperty("id") val id: Any?,
-        @JsonProperty("poster") val poster: String?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class EpisodesRoot(
-        @JsonProperty("data") val data: List<EpisodeItem>?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class EpisodeItem(
-        @JsonProperty("id") val id: Any?,
-        @JsonProperty("episode_number") val episodeNumber: Int?,
-        @JsonProperty("title") val title: String?,
-        @JsonProperty("thumbnail") val thumbnail: String?,
-        @JsonProperty("series_poster") val seriesPoster: String?,
-        @JsonProperty("description") val description: String?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class EpisodeDetailRoot(
-        @JsonProperty("data") val data: EpisodeDetailData?
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class EpisodeDetailData(
-        @JsonProperty("title") val title: String? = null,
-        @JsonProperty("description") val description: String? = null,
-        @JsonProperty("thumbnail") val thumbnail: String? = null,
-        @JsonProperty("series_poster") val seriesPoster: String? = null,
-        @JsonProperty("watch_links") val watchLinks: List<WatchLink>? = null
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class WatchLink(
-        @JsonProperty("url") val url: String?,
-        @JsonProperty("server_name") val serverName: String?,
-        @JsonProperty("quality") val quality: String?,
-        @JsonProperty("deep_link") val deepLink: String?
-    )
 }
