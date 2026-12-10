@@ -27,8 +27,6 @@ class OscarTvProvider : MainAPI() {
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
-
-    // خوارزمية التوقيع (IronGuard) المكتشفة
     private fun generateSignature(path: String, ts: String, nonce: String): String {
         val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
         val xor1 = part1.map { (it.toInt() xor "OscarTV"[it % 7].toInt()).toByte() }.toByteArray()
@@ -206,8 +204,6 @@ class OscarTvProvider : MainAPI() {
             val u = link.url ?: return@forEach
             val label = link.serverName ?: "Server"
             val qualityStr = link.quality ?: ""
-
-            // استخراج الكوكيز من deep_link لتفادي التوجيه لفيديو التنبيه
             val cookie = link.deepLink?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
                 ?.substringBefore("&")?.let {
                     try { URLDecoder.decode(it, "UTF-8") } catch (_: Exception) { null }
@@ -239,8 +235,6 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
-
-    // Data Classes
     data class SearchRoot(@JsonProperty("data") val data: SearchData?)
     data class SearchData(
         @JsonProperty("series") val series: ItemContainer?,
