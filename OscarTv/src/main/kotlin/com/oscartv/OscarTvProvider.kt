@@ -183,8 +183,6 @@ override suspend fun search(query: String): List<SearchResponse>? {
 override suspend fun search(query: String, page: Int): SearchResponseList? {
     val allResults = mutableListOf<SearchResponse>()
     var anyHasMore = false
-
-    // ابحث في كل قسم على حدة (مثل Python)
     val sections = listOf(
         Triple("/api/movies/", TvType.Movie, "movies"),
         Triple("/api/series/", TvType.TvSeries, "series"),
@@ -199,8 +197,6 @@ override suspend fun search(query: String, page: Int): SearchResponseList? {
 
     return newSearchResponseList(allResults, anyHasMore)
 }
-
-// بحث في قسم واحد مع pagination حقيقي (نسخة من search_anime_all_pages)
 private suspend fun searchSection(
     path: String,
     query: String,
@@ -251,12 +247,9 @@ private suspend fun searchSection(
         }
         results.add(searchResponse)
     }
-
-    // hasMore من pagination.total_pages (مثل Python)
     val totalPages = parsed.pagination?.totalPages
     val hasMore = when {
         totalPages != null -> page < totalPages
-        // احتياط: إذا رجع عدد كامل، قد توجد صفحة تالية
         else -> data.size >= 20
     }
 
