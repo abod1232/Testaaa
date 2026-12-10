@@ -240,8 +240,6 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
-
-    // Data Classes
     data class SearchRoot(@JsonProperty("data") val data: SearchData?)
     data class SearchData(
         @JsonProperty("series") val series: ItemContainer?,
