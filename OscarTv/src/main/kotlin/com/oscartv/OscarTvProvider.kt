@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import com.lagradost.cloudstream3.app
 import com.fasterxml.jackson.annotation.JsonProperty
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -21,12 +22,14 @@ class OscarTvProvider : MainAPI() {
 
     companion object {
         private const val PLAY_UA = "TDMuaHLS990"
+        private const val DEFAULT_COOKIE = "ot=itpud5t.OUQB-Kb-taxmpyChVBpTjE94NpU"
     }
 
     private val attestationHash = "6e2fcda8631eb49ebcba4ca8ef4c597abe84654c7d3e8096db32bdd21ecf763f"
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
+
     private fun generateSignature(path: String, ts: String, nonce: String): String {
         val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
         val xor1 = part1.map { (it.toInt() xor "OscarTV"[it % 7].toInt()).toByte() }.toByteArray()
@@ -74,7 +77,7 @@ class OscarTvProvider : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val responseString = appGet("/api/search/all.php", mapOf("q" to query, "limit" to "10", "app_version" to "19"))
         val parsed = try {
-            App.parseJson<SearchRoot>(responseString)
+            parseJson<SearchRoot>(responseString)
         } catch (e: Exception) {
             return emptyList()
         }
@@ -117,7 +120,7 @@ class OscarTvProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse {
         val responseString = app.get(url).text
-        val parsed = App.parseJson<DetailRoot>(responseString)
+        val parsed = parseJson<DetailRoot>(responseString)
         val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
 
         val title = data.titleAr ?: data.titleEn ?: "مجهول"
@@ -125,8 +128,6 @@ class OscarTvProvider : MainAPI() {
         val description = data.story
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
-        
-        val episodes = mutableListOf<Episode>()
 
         if (isMovie) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
@@ -135,43 +136,47 @@ class OscarTvProvider : MainAPI() {
             }
         }
 
+        val episodes = mutableListOf<Episode>()
+
         if (isAnime) {
-            data.seasons?.forEach { season ->
-                val seasonId = season.id ?: return@forEach
+            val seasons = data.seasons ?: emptyList()
+            for (season in seasons) {
+                val seasonId = season.id ?: continue
                 val epsResponse = appGet("/api/anime/episodes/", mapOf("season_id" to seasonId.toString()))
-                val epsParsed = App.parseJson<EpisodesRoot>(epsResponse)
-                
-                epsParsed.data?.forEach { ep ->
-                    val epId = ep.id ?: return@forEach
+                val epsParsed = parseJson<EpisodesRoot>(epsResponse)
+
+                val epsList = epsParsed.data ?: emptyList()
+                for (ep in epsList) {
+                    val epId = ep.id ?: continue
                     val epNum = ep.episodeNumber ?: 1
                     episodes.add(
-                        Episode(
-                            data = "$mainUrl/api/anime/episodes/show.php?id=$epId",
-                            name = "الحلقة $epNum",
-                            episode = epNum
-                        )
+                        newEpisode("$mainUrl/api/anime/episodes/show.php?id=$epId") {
+                            this.name = "الحلقة $epNum"
+                            this.episode = epNum
+                        }
                     )
                 }
             }
         } else {
             val seriesId = data.id ?: 0
             val seasonsResp = appGet("/api/seasons/", mapOf("series_id" to seriesId.toString()))
-            val seasonsParsed = App.parseJson<SeasonsRoot>(seasonsResp)
+            val seasonsParsed = parseJson<SeasonsRoot>(seasonsResp)
 
-            seasonsParsed.data?.forEach { season ->
-                val seasonId = season.id ?: return@forEach
+            val seasons = seasonsParsed.data ?: emptyList()
+            for (season in seasons) {
+                val seasonId = season.id ?: continue
                 val epsResp = appGet("/api/episodes/", mapOf("season_id" to seasonId.toString()))
-                val epsParsed = App.parseJson<EpisodesRoot>(epsResp)
+                val epsParsed = parseJson<EpisodesRoot>(epsResp)
 
-                epsParsed.data?.forEach { ep ->
-                    val epId = ep.id ?: return@forEach
+                val epsList = epsParsed.data ?: emptyList()
+                for (ep in epsList) {
+                    val epId = ep.id ?: continue
                     val epNum = ep.episodeNumber ?: 1
                     episodes.add(
-                        Episode(
-                            data = "$mainUrl/api/episodes/show.php?id=$epId",
-                            name = "الحلقة $epNum",
-                            episode = epNum
-                        )
+                        newEpisode("$mainUrl/api/episodes/show.php?id=$epId") {
+                            this.name = "الحلقة $epNum"
+                            this.episode = epNum
+                        }
                     )
                 }
             }
@@ -197,28 +202,28 @@ class OscarTvProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val resp = app.get(data).text
-        val parsed = App.parseJson<EpisodeDetailRoot>(resp)
+        val parsed = parseJson<EpisodeDetailRoot>(resp)
         val watchLinks = parsed.data?.watchLinks ?: return false
 
         watchLinks.forEach { link ->
             val u = link.url ?: return@forEach
             val label = link.serverName ?: "Server"
             val qualityStr = link.quality ?: ""
-            val cookie = link.deepLink?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
+
+            val extractedCookie = link.deepLink?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
                 ?.substringBefore("&")?.let {
                     try { URLDecoder.decode(it, "UTF-8") } catch (_: Exception) { null }
                 }
 
+            val finalCookie = if (!extractedCookie.isNullOrBlank()) extractedCookie else DEFAULT_COOKIE
             val linkType = if (u.contains(".mp4")) ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8
 
-            val linkHeaders = if (cookie.isNullOrBlank()) {
-                mapOf("User-Agent" to PLAY_UA)
-            } else {
-                mapOf(
-                    "User-Agent" to PLAY_UA,
-                    "Cookie" to cookie
-                )
-            }
+            val linkHeaders = mapOf(
+                "User-Agent" to PLAY_UA,
+                "Cookie" to finalCookie,
+                "Connection" to "Keep-Alive",
+                "Accept-Encoding" to "gzip"
+            )
 
             callback(
                 newExtractorLink(
@@ -235,6 +240,8 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
+
+    // Data Classes
     data class SearchRoot(@JsonProperty("data") val data: SearchData?)
     data class SearchData(
         @JsonProperty("series") val series: ItemContainer?,
