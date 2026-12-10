@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.fasterxml.jackson.annotation.JsonProperty
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -29,6 +30,7 @@ class OscarTvProvider : MainAPI() {
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
+
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
         for (i in data.indices) {
@@ -36,16 +38,19 @@ class OscarTvProvider : MainAPI() {
         }
         return out
     }
+
     private fun generateSignature(path: String, ts: String, nonce: String): String {
         val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
         val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
         val rev1 = xor1.reversedArray()
         val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
-        val md = MessageDigest.getInstance("SHA-256")
-        var h = md.digest(xor2)
+
+        var h = MessageDigest.getInstance("SHA-256").digest(xor2)
         h = MessageDigest.getInstance("SHA-256").digest(h)
         h = MessageDigest.getInstance("SHA-256").digest(h)
+
         val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
+
         val ipad = ByteArray(64) { 0x36 }
         val opad = ByteArray(64) { 0x5c }
         for (i in h.indices) {
@@ -56,33 +61,68 @@ class OscarTvProvider : MainAPI() {
         val inner = MessageDigest.getInstance("SHA-256").digest(ipad + payload)
         val finalHash = MessageDigest.getInstance("SHA-256").digest(opad + inner)
 
-        return finalHash.joinToString("") { "%02x".format(it) }
+        // FIX #1: mask byte to unsigned BEFORE hex formatting.
+        // In JVM, String.format("%02x", Byte) sign-extends negatives
+        // (e.g. 0x80 = -128 → "ffffff80" = 8 chars instead of 2).
+        return finalHash.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
+
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
-        val fullPath = if (queryParams.isNullOrEmpty()) {
-            path
-        } else {
-            val q = queryParams.entries.joinToString("&") { "${it.key}=${it.value}" }
-            if (path.contains("?")) "$path&$q" else "$path?$q"
-        }
-        val signPath = if (fullPath.startsWith("/")) fullPath else "/$fullPath"
+
+        // FIX #2: sign ONLY the path (without query string), matching Python
+        // where the query is passed via `params=` and never part of the signature.
+        val basePath = path.substringBefore("?")
+        val signPath = if (basePath.startsWith("/")) basePath else "/$basePath"
         val sig = generateSignature(signPath, ts, nonce)
 
+        // Build final query string: existing part + new params (URL-encoded like Python's requests)
+        val existingQuery = path.substringAfter("?", "").takeIf { it.isNotBlank() }
+        val queryParts = mutableListOf<String>()
+        existingQuery?.let { queryParts.add(it) }
+        queryParams?.forEach { (k, v) -> queryParts.add("${enc(k)}=${enc(v)}") }
+        val queryString = if (queryParts.isEmpty()) "" else "?" + queryParts.joinToString("&")
+
+        val url = if (path.startsWith("http")) path else "$mainUrl$signPath$queryString"
+
+        // FIX #4: do NOT set "accept-encoding" manually. OkHttp only auto-decompresses
+        // gzip when the caller has NOT provided an Accept-Encoding header. Setting it
+        // manually disables transparent decompression and `.text` returns raw gzip bytes.
         val headers = mapOf(
             "authorization" to "Bearer $authToken",
             "x-device-id" to deviceId,
             "x-iron-sig" to sig,
             "x-iron-ts" to ts,
             "x-iron-nonce" to nonce,
-            "user-agent" to "okhttp/4.12.0",
-            "accept-encoding" to "gzip"
+            "user-agent" to "okhttp/4.12.0"
         )
-
-        val url = if (fullPath.startsWith("http")) fullPath else "$mainUrl$signPath"
         return app.get(url, headers = headers).text
     }
+
+    // FIX #3: authenticated GET on a full URL (used by load() and loadLinks()).
+    // The original code called plain `app.get(url)` with no auth headers,
+    // causing 401/403 on detail endpoints.
+    private suspend fun appGetUrl(fullUrl: String): String {
+        if (!fullUrl.startsWith(mainUrl)) {
+            return app.get(fullUrl).text
+        }
+        val rel = fullUrl.removePrefix(mainUrl)
+        val path = rel.substringBefore("?")
+        val queryPart = rel.substringAfter("?", "").takeIf { it.isNotBlank() }
+        val params = queryPart
+            ?.split("&")
+            ?.filter { it.isNotBlank() }
+            ?.associate {
+                val k = it.substringBefore("=")
+                val v = it.substringAfter("=", "")
+                k to URLDecoder.decode(v, "UTF-8")
+            }
+        return appGet(path, params)
+    }
+
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
         "/api/movies/?page=" to "الأفلام",
@@ -152,8 +192,17 @@ class OscarTvProvider : MainAPI() {
 
         return newHomePageResponse(request.name, results)
     }
+
     override suspend fun search(query: String): List<SearchResponse> {
-        val responseString = appGet("/api/search/all.php", mapOf("q" to query, "limit" to "10", "app_version" to "19"))
+        val responseString = try {
+            appGet(
+                "/api/search/all.php",
+                mapOf("q" to query, "limit" to "10", "app_version" to "19")
+            )
+        } catch (e: Exception) {
+            return emptyList()
+        }
+
         val parsed = try {
             parseJson<SearchRoot>(responseString)
         } catch (e: Exception) {
@@ -195,8 +244,10 @@ class OscarTvProvider : MainAPI() {
 
         return results
     }
+
     override suspend fun load(url: String): LoadResponse {
-        val responseString = app.get(url).text
+        // FIX #3: was `app.get(url).text` (no auth headers)
+        val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
         val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
 
@@ -266,13 +317,15 @@ class OscarTvProvider : MainAPI() {
             this.plot = description
         }
     }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val resp = app.get(data).text
+        // FIX #3: was `app.get(data).text` (no auth headers)
+        val resp = appGetUrl(data)
         val parsed = parseJson<EpisodeDetailRoot>(resp)
         val watchLinks: List<WatchLink> = parsed.data?.watchLinks ?: return false
 
@@ -281,8 +334,10 @@ class OscarTvProvider : MainAPI() {
             val label = link.serverName ?: "Server"
             val qualityStr = link.quality ?: ""
 
-            val extractedCookie = link.deepLink?.substringAfter("cookies=", "")?.takeIf { it.isNotBlank() }
-                ?.substringBefore("&")?.let {
+            val extractedCookie = link.deepLink?.substringAfter("cookies=", "")
+                ?.takeIf { it.isNotBlank() }
+                ?.substringBefore("&")
+                ?.let {
                     try { URLDecoder.decode(it, "UTF-8") } catch (_: Exception) { null }
                 }
 
@@ -311,6 +366,8 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
+
+    // ====== Data classes (كما هي بدون تغيير) ======
     data class HomeRoot(@JsonProperty("data") val data: HomeData?)
     data class HomeData(@JsonProperty("sections") val sections: List<HomeSection>?)
     data class HomeSection(
@@ -353,7 +410,10 @@ class OscarTvProvider : MainAPI() {
         @JsonProperty("poster") val poster: String?,
         @JsonProperty("seasons") val seasons: List<SeasonItem>?
     )
-    data class SeasonItem(@JsonProperty("id") val id: Int?, @JsonProperty("season_number") val seasonNumber: Int?)
+    data class SeasonItem(
+        @JsonProperty("id") val id: Int?,
+        @JsonProperty("season_number") val seasonNumber: Int?
+    )
 
     data class SeasonsRoot(@JsonProperty("data") val data: List<SeasonItem>?)
     data class EpisodesRoot(@JsonProperty("data") val data: List<EpisodeItem>?)
