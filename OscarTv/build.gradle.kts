@@ -1,4 +1,4 @@
-version = 26
+version = 27
 
 cloudstream {
     description = "أفلام ومسلسلات وأنمي وقنوات مباشرة — Oscar TV — سيرفرات مباشرة 360p-1080p"
