@@ -29,7 +29,6 @@ class OscarTvProvider : MainAPI() {
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
-    // 1. دالة الـ XOR الصحيحة 100% مطابقة لبايثون
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
         for (i in data.indices) {
@@ -37,30 +36,16 @@ class OscarTvProvider : MainAPI() {
         }
         return out
     }
-
-    // 2. خوارزمية التوقيع الدقيقة
     private fun generateSignature(path: String, ts: String, nonce: String): String {
         val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
-        
-        // XOR مع OscarTV
         val xor1 = xorBytes(part1, "OscarTV".toByteArray(Charsets.UTF_8))
-        
-        // العكس (Reverse)
         val rev1 = xor1.reversedArray()
-        
-        // XOR مع IronGuard
         val xor2 = xorBytes(rev1, "IronGuard".toByteArray(Charsets.UTF_8))
-
-        // SHA-256 ثلاث مرات
         val md = MessageDigest.getInstance("SHA-256")
         var h = md.digest(xor2)
         h = MessageDigest.getInstance("SHA-256").digest(h)
         h = MessageDigest.getInstance("SHA-256").digest(h)
-
-        // Payload
         val payload = "$path|$ts|$nonce".toByteArray(Charsets.UTF_8)
-
-        // HMAC يدوي
         val ipad = ByteArray(64) { 0x36 }
         val opad = ByteArray(64) { 0x5c }
         for (i in h.indices) {
@@ -73,21 +58,15 @@ class OscarTvProvider : MainAPI() {
 
         return finalHash.joinToString("") { "%02x".format(it) }
     }
-
-    // 3. دالة إرسال الطلب (مع ضبط الـ Path في التوقيع بدقة)
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
-
-        // بناء الرابط الكامل والـ Path للتوقيع
         val fullPath = if (queryParams.isNullOrEmpty()) {
             path
         } else {
             val q = queryParams.entries.joinToString("&") { "${it.key}=${it.value}" }
             if (path.contains("?")) "$path&$q" else "$path?$q"
         }
-
-        // التوقيع يحسب على المسار الذي يبدأ بـ /api/
         val signPath = if (fullPath.startsWith("/")) fullPath else "/$fullPath"
         val sig = generateSignature(signPath, ts, nonce)
 
