@@ -128,8 +128,6 @@ class OscarTvProvider : MainAPI() {
         val description = data.story
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
-
-        // 1. معالجة الأفلام
         if (isMovie) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
                 this.posterUrl = poster
@@ -138,8 +136,6 @@ class OscarTvProvider : MainAPI() {
         }
 
         val episodes = mutableListOf<Episode>()
-
-        // 2. معالجة الحلقات (سواء كانت أنمي أو مسلسلات عادية)
         if (isAnime) {
             val seasons: List<SeasonItem> = data.seasons ?: emptyList()
             for (season in seasons) {
@@ -183,8 +179,6 @@ class OscarTvProvider : MainAPI() {
                 }
             }
         }
-
-        // 3. إرجاع النتيجة بنمط Series المستقر
         val tvType = if (isAnime) TvType.Anime else TvType.TvSeries
 
         return newTvSeriesLoadResponse(title, url, tvType, episodes) {
