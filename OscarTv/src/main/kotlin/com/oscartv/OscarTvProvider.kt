@@ -60,10 +60,6 @@ class OscarTvProvider : MainAPI() {
 
         val inner = MessageDigest.getInstance("SHA-256").digest(ipad + payload)
         val finalHash = MessageDigest.getInstance("SHA-256").digest(opad + inner)
-
-        // FIX #1: mask byte to unsigned BEFORE hex formatting.
-        // In JVM, String.format("%02x", Byte) sign-extends negatives
-        // (e.g. 0x80 = -128 → "ffffff80" = 8 chars instead of 2).
         return finalHash.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
@@ -72,14 +68,9 @@ class OscarTvProvider : MainAPI() {
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
-
-        // FIX #2: sign ONLY the path (without query string), matching Python
-        // where the query is passed via `params=` and never part of the signature.
         val basePath = path.substringBefore("?")
         val signPath = if (basePath.startsWith("/")) basePath else "/$basePath"
         val sig = generateSignature(signPath, ts, nonce)
-
-        // Build final query string: existing part + new params (URL-encoded like Python's requests)
         val existingQuery = path.substringAfter("?", "").takeIf { it.isNotBlank() }
         val queryParts = mutableListOf<String>()
         existingQuery?.let { queryParts.add(it) }
@@ -87,10 +78,6 @@ class OscarTvProvider : MainAPI() {
         val queryString = if (queryParts.isEmpty()) "" else "?" + queryParts.joinToString("&")
 
         val url = if (path.startsWith("http")) path else "$mainUrl$signPath$queryString"
-
-        // FIX #4: do NOT set "accept-encoding" manually. OkHttp only auto-decompresses
-        // gzip when the caller has NOT provided an Accept-Encoding header. Setting it
-        // manually disables transparent decompression and `.text` returns raw gzip bytes.
         val headers = mapOf(
             "authorization" to "Bearer $authToken",
             "x-device-id" to deviceId,
@@ -101,10 +88,6 @@ class OscarTvProvider : MainAPI() {
         )
         return app.get(url, headers = headers).text
     }
-
-    // FIX #3: authenticated GET on a full URL (used by load() and loadLinks()).
-    // The original code called plain `app.get(url)` with no auth headers,
-    // causing 401/403 on detail endpoints.
     private suspend fun appGetUrl(fullUrl: String): String {
         if (!fullUrl.startsWith(mainUrl)) {
             return app.get(fullUrl).text
@@ -246,7 +229,6 @@ class OscarTvProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        // FIX #3: was `app.get(url).text` (no auth headers)
         val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
         val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
@@ -324,7 +306,6 @@ class OscarTvProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // FIX #3: was `app.get(data).text` (no auth headers)
         val resp = appGetUrl(data)
         val parsed = parseJson<EpisodeDetailRoot>(resp)
         val watchLinks: List<WatchLink> = parsed.data?.watchLinks ?: return false
@@ -366,8 +347,6 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
-
-    // ====== Data classes (كما هي بدون تغيير) ======
     data class HomeRoot(@JsonProperty("data") val data: HomeData?)
     data class HomeData(@JsonProperty("sections") val sections: List<HomeSection>?)
     data class HomeSection(
