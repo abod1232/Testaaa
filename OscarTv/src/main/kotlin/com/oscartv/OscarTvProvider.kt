@@ -175,12 +175,11 @@ class OscarTvProvider : MainAPI() {
 
         return newHomePageResponse(request.name, results)
     }
-override suspend fun search(query: String, page: Int): SearchResponseList? {
-    val result = searchPage(query, page)
-    return newSearchResponseList(result.items, result.hasMore)
+override suspend fun search(query: String): List<SearchResponse>? {
+    return search(query, 1)?.items
 }
 
-private suspend fun searchPage(query: String, page: Int): SearchPageResult {
+override suspend fun search(query: String, page: Int): SearchResponseList? = coroutineScope {
     val responseString = try {
         appGet(
             "/api/search/all.php",
@@ -192,22 +191,22 @@ private suspend fun searchPage(query: String, page: Int): SearchPageResult {
             )
         )
     } catch (e: Exception) {
-        return SearchPageResult(emptyList(), false)
+        return@coroutineScope newSearchResponseList(emptyList(), false)
     }
 
     val parsed = try {
         parseJson<SearchRoot>(responseString)
     } catch (e: Exception) {
-        return SearchPageResult(emptyList(), false)
+        return@coroutineScope newSearchResponseList(emptyList(), false)
     }
 
-    val dataObj = parsed.data ?: return SearchPageResult(emptyList(), false)
-    val results = mutableListOf<SearchResponse>()
+    val dataObj = parsed.data ?: return@coroutineScope newSearchResponseList(emptyList(), false)
+    val finalResults = mutableListOf<SearchResponse>()
 
     dataObj.series?.data?.forEach { item ->
         val id = item.id ?: return@forEach
         val title = item.titleAr ?: item.titleEn ?: "مجهول"
-        results.add(
+        finalResults.add(
             newTvSeriesSearchResponse(title, "$mainUrl/api/series/show.php?id=$id", TvType.TvSeries) {
                 this.posterUrl = fixUrlNull(item.poster)
             }
@@ -217,7 +216,7 @@ private suspend fun searchPage(query: String, page: Int): SearchPageResult {
     dataObj.movies?.data?.forEach { item ->
         val id = item.id ?: return@forEach
         val title = item.titleAr ?: item.titleEn ?: "مجهول"
-        results.add(
+        finalResults.add(
             newMovieSearchResponse(title, "$mainUrl/api/movies/show.php?id=$id", TvType.Movie) {
                 this.posterUrl = fixUrlNull(item.poster)
             }
@@ -227,19 +226,20 @@ private suspend fun searchPage(query: String, page: Int): SearchPageResult {
     dataObj.anime?.data?.forEach { item ->
         val id = item.id ?: return@forEach
         val title = item.titleAr ?: item.titleEn ?: "مجهول"
-        results.add(
+        finalResults.add(
             newAnimeSearchResponse(title, "$mainUrl/api/anime/show.php?id=$id", TvType.Anime) {
                 this.posterUrl = fixUrlNull(item.poster)
             }
         )
     }
+
     val totalPages = parsed.data?.pagination?.totalPages
     val hasMore = when {
         totalPages != null -> page < totalPages
-        else -> results.size >= 20
+        else -> finalResults.size >= 20
     }
 
-    return SearchPageResult(results, hasMore)
+    newSearchResponseList(finalResults, hasMore)
 }
 
     override suspend fun load(url: String): LoadResponse {
