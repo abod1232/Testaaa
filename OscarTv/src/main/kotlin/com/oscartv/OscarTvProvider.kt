@@ -381,12 +381,20 @@ override suspend fun search(query: String, page: Int): SearchResponseList? = cor
     data class GenericListRoot(@JsonProperty("data") val data: List<MediaItem>?)
 
     data class SearchRoot(@JsonProperty("data") val data: SearchData?)
-    data class SearchData(
-        @JsonProperty("series") val series: ItemContainer?,
-        @JsonProperty("movies") val movies: ItemContainer?,
-          @JsonProperty("pagination") val pagination: PaginationRoot?,
-        @JsonProperty("anime") val anime: ItemContainer?
-    )
+
+data class SearchData(
+    @JsonProperty("series") val series: ItemContainer?,
+    @JsonProperty("movies") val movies: ItemContainer?,
+    @JsonProperty("anime") val anime: ItemContainer?,
+    @JsonProperty("pagination") val pagination: PaginationRoot?
+)
+
+data class PaginationRoot(
+    @JsonProperty("total_pages") val totalPages: Int?,
+    @JsonProperty("current_page") val currentPage: Int?,
+    @JsonProperty("total") val total: Int?,
+    @JsonProperty("has_more") val hasMore: Boolean?
+)
     data class ItemContainer(@JsonProperty("data") val data: List<MediaItem>?)
     data class MediaItem(
         @JsonProperty("id") val id: Int?,
