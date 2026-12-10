@@ -32,6 +32,8 @@ class OscarTvProvider : MainAPI() {
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
 
+    // ==================== Helpers ====================
+
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
         for (i in data.indices) {
@@ -66,7 +68,7 @@ class OscarTvProvider : MainAPI() {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    /** تحويل التقييم بأمان وبناء كائن Score المتوافق مع التطبيق */
+    /** تحويل التقييم بأمان وبناء كائن Score المتوافق مع كلاودستريم */
     private fun ratingToScore(s: Any?): Score? {
         val ratingFloat = s?.toString()?.toFloatOrNull() ?: return null
         return if (ratingFloat > 0f) Score.from10(ratingFloat) else null
@@ -82,6 +84,8 @@ class OscarTvProvider : MainAPI() {
         val p = if (path.startsWith("http")) path else "$mainUrl$path"
         return fixUrlNull(p)
     }
+
+    // ==================== HTTP ====================
 
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
@@ -125,6 +129,8 @@ class OscarTvProvider : MainAPI() {
         return appGet(path, params)
     }
 
+    // ==================== Main Page Tabs ====================
+
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
         "/api/movies/?page=" to "الأفلام",
@@ -134,79 +140,151 @@ class OscarTvProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val path = request.data
-        val results = mutableListOf<SearchResponse>()
-        val seenIds = mutableSetOf<String>()
 
-        fun addItem(item: MediaItem, forcedType: TvType?) {
-            val id = item.itemId?.toString() ?: item.id?.toString() ?: return
-            val type = forcedType ?: when (item.itemType) {
-                "movie" -> TvType.Movie
-                "anime" -> TvType.Anime
-                else -> TvType.TvSeries
+        // ================= 1. قسم الصفحة الرئيسية المتعدد =================
+        if (path == "/api/v2/home.php") {
+            if (page > 1) return newHomePageResponse(emptyList(), hasNext = false)
+
+            val homePageLists = mutableListOf<HomePageList>()
+            val responseString = appGet(path, mapOf("app_version" to "19"))
+            val homeRoot = try { parseJson<HomeRoot>(responseString) } catch (_: Exception) { null }
+
+            // أ) البانر العلوي المتحرك (المميز)
+            val banners = homeRoot?.data?.banners?.mapNotNull { b ->
+                val id = b.itemId ?: b.id ?: return@mapNotNull null
+                val type = if (b.itemType == "movie") TvType.Movie else TvType.TvSeries
+                val title = b.titleAr ?: b.titleEn ?: "مجهول"
+                val poster = pickPoster(b.banner, b.poster)
+                val detailUrl = if (type == TvType.Movie) "$mainUrl/api/movies/show.php?id=$id" else "$mainUrl/api/series/show.php?id=$id"
+
+                newTvSeriesSearchResponse(title, detailUrl, type) {
+                    this.posterUrl = poster
+                    this.year = b.releaseYear?.toString()?.toIntOrNull()
+                    this.score = ratingToScore(b.rating)
+                }
+            } ?: emptyList()
+
+            if (banners.isNotEmpty()) {
+                homePageLists.add(HomePageList("المميز", banners, isHorizontalImages = true))
             }
-            val key = "$type:$id"
-            if (!seenIds.add(key)) return
+
+            // ب) جميع أقسام وفئات الصفحة الرئيسية
+            homeRoot?.data?.sections?.forEach { section ->
+                val sectionTitle = section.titleAr?.takeIf { it.isNotBlank() } ?: section.titleEn ?: return@forEach
+                val secType = section.sectionType ?: ""
+
+                // تخطي الأقسام الدعائية والمباريات الرياضية
+                if (secType == "today_matches" || secType == "promo_banner_section" || secType == "promo_cards_row") {
+                    return@forEach
+                }
+
+                val sectionItems = section.items?.mapNotNull { item ->
+                    if (item.itemType == "content_list") return@mapNotNull null
+
+                    val id = item.itemId ?: item.id ?: return@mapNotNull null
+                    val isEpisode = secType == "latest_episodes" || item.episodeNumber != null
+
+                    if (isEpisode) {
+                        val epNum = item.episodeNumber ?: 1
+                        val sNum = item.seasonNumber ?: 1
+                        val sTitle = item.seriesTitle ?: "حلقة"
+                        val title = "$sTitle - م$sNum ح$epNum"
+                        val poster = pickPoster(item.thumbnail, item.seriesPoster, item.poster, item.seriesBanner)
+                        val detailUrl = "$mainUrl/api/episodes/show.php?id=$id"
+
+                        newMovieSearchResponse(title, detailUrl, TvType.TvSeries) {
+                            this.posterUrl = poster
+                            this.score = ratingToScore(item.rating)
+                        }
+                    } else {
+                        val isMovie = secType.contains("movies") || item.itemType == "movie" || secType.contains("wrestling")
+                        val isAnime = secType.contains("anime") || item.itemType == "anime"
+                        val type = when {
+                            isMovie -> TvType.Movie
+                            isAnime -> TvType.Anime
+                            else -> TvType.TvSeries
+                        }
+                        val title = item.titleAr ?: item.titleEn ?: item.seriesTitle ?: "مجهول"
+                        val poster = pickPoster(item.poster, item.seriesPoster, item.thumbnail, item.bgImage, item.banner)
+                        val detailUrl = when (type) {
+                            TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
+                            TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
+                            else -> "$mainUrl/api/series/show.php?id=$id"
+                        }
+
+                        when (type) {
+                            TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
+                                this.posterUrl = poster
+                                this.year = item.releaseYear?.toString()?.toIntOrNull()
+                                this.score = ratingToScore(item.rating)
+                            }
+                            TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
+                                this.posterUrl = poster
+                                this.year = item.releaseYear?.toString()?.toIntOrNull()
+                                this.score = ratingToScore(item.rating)
+                            }
+                            else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
+                                this.posterUrl = poster
+                                this.year = item.releaseYear?.toString()?.toIntOrNull()
+                                this.score = ratingToScore(item.rating)
+                            }
+                        }
+                    }
+                } ?: emptyList()
+
+                if (sectionItems.isNotEmpty()) {
+                    val isHorizontal = secType == "latest_episodes" || secType.contains("spotlight")
+                    homePageLists.add(HomePageList(sectionTitle, sectionItems, isHorizontalImages = isHorizontal))
+                }
+            }
+
+            return newHomePageResponse(homePageLists, hasNext = false)
+        }
+
+        // ================= 2. بقية التبويبات (الأفلام، المسلسلات، الأنمي) =================
+        val fullPath = "$path$page&limit=20"
+        val responseString = appGet(fullPath)
+        val parsed = parseJson<GenericListRoot>(responseString)
+
+        val forcedType = when {
+            path.contains("movies") -> TvType.Movie
+            path.contains("anime") -> TvType.Anime
+            else -> TvType.TvSeries
+        }
+
+        val results = parsed.data?.mapNotNull { item ->
+            val id = item.itemId ?: item.id ?: return@mapNotNull null
             val title = item.titleAr ?: item.titleEn ?: item.seriesTitle ?: "مجهول"
             val poster = pickPoster(item.poster, item.seriesPoster, item.thumbnail, item.banner, item.seriesBanner)
-            val detailUrl = when (type) {
+            val detailUrl = when (forcedType) {
                 TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
                 TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
                 else -> "$mainUrl/api/series/show.php?id=$id"
             }
-            val scoreObj = ratingToScore(item.rating)
-
-            val searchResponse = when (type) {
+            when (forcedType) {
                 TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = scoreObj // إظهار التقييم على بوستر الفيلم
+                    this.score = ratingToScore(item.rating)
                 }
                 TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = scoreObj // إظهار التقييم على بوستر الأنمي
+                    this.score = ratingToScore(item.rating)
                 }
                 else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = scoreObj // إظهار التقييم على بوستر المسلسل
+                    this.score = ratingToScore(item.rating)
                 }
             }
-            results.add(searchResponse)
-        }
+        } ?: emptyList()
 
-        try {
-            if (path == "/api/v2/home.php") {
-                val responseString = appGet(path, mapOf("app_version" to "19"))
-
-                val asSections = try { parseJson<HomeRoot>(responseString) } catch (_: Exception) { null }
-                if (asSections?.data?.sections != null) {
-                    asSections.data.sections.forEach { section ->
-                        section.items?.forEach { addItem(it, null) }
-                    }
-                } else if (asSections?.data?.items != null) {
-                    asSections.data.items.forEach { addItem(it, null) }
-                } else {
-                    val asList = try { parseJson<GenericListRoot>(responseString) } catch (_: Exception) { null }
-                    asList?.data?.forEach { addItem(it, null) }
-                }
-            } else {
-                val fullPath = "$path$page&limit=20"
-                val responseString = appGet(fullPath)
-                val parsed = parseJson<GenericListRoot>(responseString)
-
-                val forcedType = when {
-                    path.contains("movies") -> TvType.Movie
-                    path.contains("anime") -> TvType.Anime
-                    else -> TvType.TvSeries
-                }
-
-                parsed.data?.forEach { addItem(it, forcedType) }
-            }
-        } catch (_: Exception) {}
-
-        return newHomePageResponse(request.name, results)
+        val hasMore = (parsed.pagination?.totalPages?.let { page < it }) ?: (results.size >= 20)
+        return newHomePageResponse(request.name, results, hasNext = hasMore)
     }
+
+    // ==================== Search (infinite scroll) ====================
 
     override suspend fun search(query: String): List<SearchResponse>? {
         return search(query, 1)?.items
@@ -273,7 +351,7 @@ class OscarTvProvider : MainAPI() {
                 TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toString()?.toIntOrNull()
-                    this.score = scoreObj // إظهار التقييم في نتائج البحث
+                    this.score = scoreObj
                 }
                 TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
                     this.posterUrl = poster
@@ -298,7 +376,21 @@ class OscarTvProvider : MainAPI() {
         return Pair(results, hasMore)
     }
 
+    // ==================== Load (detail + episodes) ====================
+
     override suspend fun load(url: String): LoadResponse {
+        // إذا كان الرابط لحلقة مباشرة تم النقر عليها من الصفحة الرئيسية
+        if (url.contains("/api/episodes/show.php") || url.contains("/api/anime/episodes/show.php")) {
+            val resp = appGetUrl(url)
+            val epDetail = try { parseJson<EpisodeDetailRoot>(resp) } catch (_: Exception) { null }
+            val title = epDetail?.data?.title?.takeIf { it.isNotBlank() } ?: "الحلقة"
+            val poster = imgUrl(epDetail?.data?.thumbnail) ?: imgUrl(epDetail?.data?.seriesPoster)
+            return newMovieLoadResponse(title, url, TvType.TvSeries, url) {
+                this.posterUrl = poster
+                this.plot = epDetail?.data?.description
+            }
+        }
+
         val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
         val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
@@ -309,6 +401,8 @@ class OscarTvProvider : MainAPI() {
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
         val ratingScore = ratingToScore(data.rating)
+
+        // الوسوم
         val tags = mutableListOf<String>()
         fun addGenre(item: Any?) {
             when (item) {
@@ -333,6 +427,8 @@ class OscarTvProvider : MainAPI() {
         data.releaseYear?.toString()?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
         data.ageRating?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
         data.countryName?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
+
+        // الممثلون
         val actors: List<ActorData>? = data.actors?.mapNotNull { a ->
             val n = a.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val img = imgUrl(a.photo) ?: "defaultImages/not_available.jpg"
@@ -438,6 +534,8 @@ class OscarTvProvider : MainAPI() {
         }
     }
 
+    // ==================== Load Links ====================
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -488,19 +586,60 @@ class OscarTvProvider : MainAPI() {
         return true
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeRoot(@JsonProperty("data") val data: HomeData?)
+    // ==================== Data Classes ====================
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeData(
-        @JsonProperty("sections") val sections: List<HomeSection>?,
-        @JsonProperty("data") val items: List<MediaItem>?
+    data class HomeRoot(
+        @JsonProperty("status") val status: String? = null,
+        @JsonProperty("data") val data: HomeData? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeSection(
-        @JsonProperty("title_ar") val titleAr: String?,
-        @JsonProperty("items") val items: List<MediaItem>?
+    data class HomeData(
+        @JsonProperty("banners") val banners: List<HomeBannerItem>? = null,
+        @JsonProperty("sections") val sections: List<HomeSectionItem>? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class HomeBannerItem(
+        @JsonProperty("id") val id: Any? = null,
+        @JsonProperty("item_type") val itemType: String? = null,
+        @JsonProperty("item_id") val itemId: Any? = null,
+        @JsonProperty("title_ar") val titleAr: String? = null,
+        @JsonProperty("title_en") val titleEn: String? = null,
+        @JsonProperty("poster") val poster: String? = null,
+        @JsonProperty("banner") val banner: String? = null,
+        @JsonProperty("rating") val rating: Any? = null,
+        @JsonProperty("release_year") val releaseYear: Any? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class HomeSectionItem(
+        @JsonProperty("id") val id: Any? = null,
+        @JsonProperty("section_type") val sectionType: String? = null,
+        @JsonProperty("title_ar") val titleAr: String? = null,
+        @JsonProperty("title_en") val titleEn: String? = null,
+        @JsonProperty("items") val items: List<HomeMediaItem>? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class HomeMediaItem(
+        @JsonProperty("id") val id: Any? = null,
+        @JsonProperty("item_id") val itemId: Any? = null,
+        @JsonProperty("item_type") val itemType: String? = null,
+        @JsonProperty("title_ar") val titleAr: String? = null,
+        @JsonProperty("title_en") val titleEn: String? = null,
+        @JsonProperty("series_title") val seriesTitle: String? = null,
+        @JsonProperty("poster") val poster: String? = null,
+        @JsonProperty("series_poster") val seriesPoster: String? = null,
+        @JsonProperty("thumbnail") val thumbnail: String? = null,
+        @JsonProperty("banner") val banner: String? = null,
+        @JsonProperty("series_banner") val seriesBanner: String? = null,
+        @JsonProperty("bg_image") val bgImage: String? = null,
+        @JsonProperty("rating") val rating: Any? = null,
+        @JsonProperty("release_year") val releaseYear: Any? = null,
+        @JsonProperty("season_number") val seasonNumber: Int? = null,
+        @JsonProperty("episode_number") val episodeNumber: Int? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -548,7 +687,7 @@ class OscarTvProvider : MainAPI() {
         @JsonProperty("banner") val banner: String?,
         @JsonProperty("series_banner") val seriesBanner: String?,
         @JsonProperty("release_year") val releaseYear: Any?,
-        @JsonProperty("rating") val rating: Any? // 🟢 تمت إضافة حقل التقييم
+        @JsonProperty("rating") val rating: Any?
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -614,7 +753,11 @@ class OscarTvProvider : MainAPI() {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class EpisodeDetailData(
-        @JsonProperty("watch_links") val watchLinks: List<WatchLink>?
+        @JsonProperty("title") val title: String? = null,
+        @JsonProperty("description") val description: String? = null,
+        @JsonProperty("thumbnail") val thumbnail: String? = null,
+        @JsonProperty("series_poster") val seriesPoster: String? = null,
+        @JsonProperty("watch_links") val watchLinks: List<WatchLink>? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
