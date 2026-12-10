@@ -31,6 +31,8 @@ class OscarTvProvider : MainAPI() {
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
 
+    // ==================== Helpers ====================
+
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
         for (i in data.indices) {
@@ -80,6 +82,8 @@ class OscarTvProvider : MainAPI() {
         return fixUrlNull(p)
     }
 
+    // ==================== HTTP ====================
+
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -122,6 +126,8 @@ class OscarTvProvider : MainAPI() {
         return appGet(path, params)
     }
 
+    // ==================== Main Page ====================
+
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
         "/api/movies/?page=" to "الأفلام",
@@ -154,7 +160,6 @@ class OscarTvProvider : MainAPI() {
                 newTvSeriesSearchResponse(title, detailUrl, type) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toIntOrNull()
-                    this.plot = item.story
                 }
             )
         }
@@ -162,6 +167,8 @@ class OscarTvProvider : MainAPI() {
         try {
             if (path == "/api/v2/home.php") {
                 val responseString = appGet(path, mapOf("app_version" to "19"))
+
+                // 1) محاولة القراءة كـ { data: { sections: [{items:[...]}] } }
                 val asSections = try { parseJson<HomeRoot>(responseString) } catch (_: Exception) { null }
                 if (asSections?.data?.sections != null) {
                     asSections.data.sections.forEach { section ->
@@ -170,6 +177,7 @@ class OscarTvProvider : MainAPI() {
                 } else if (asSections?.data?.items != null) {
                     asSections.data.items.forEach { addItem(it, null) }
                 } else {
+                    // 2) محاولة القراءة كـ { data: [...] } مباشرة
                     val asList = try { parseJson<GenericListRoot>(responseString) } catch (_: Exception) { null }
                     asList?.data?.forEach { addItem(it, null) }
                 }
@@ -190,6 +198,8 @@ class OscarTvProvider : MainAPI() {
 
         return newHomePageResponse(request.name, results)
     }
+
+    // ==================== Search (infinite scroll) ====================
 
     override suspend fun search(query: String): List<SearchResponse>? {
         return search(query, 1)?.items
@@ -254,17 +264,14 @@ class OscarTvProvider : MainAPI() {
                 TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toIntOrNull()
-                    this.plot = item.story
                 }
                 TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toIntOrNull()
-                    this.plot = item.story
                 }
                 else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
                     this.posterUrl = poster
                     this.year = item.releaseYear?.toIntOrNull()
-                    this.plot = item.story
                 }
             }
             results.add(searchResponse)
@@ -279,6 +286,8 @@ class OscarTvProvider : MainAPI() {
         return Pair(results, hasMore)
     }
 
+    // ==================== Load (detail + episodes) ====================
+
     override suspend fun load(url: String): LoadResponse {
         val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
@@ -290,14 +299,23 @@ class OscarTvProvider : MainAPI() {
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
         val rating = ratingToInt(data.rating)
+
+        // الوسوم: genres + year + age + country
         val tags = mutableListOf<String>()
         data.genres?.forEach { if (it.isNotBlank()) tags.add(it) }
         data.releaseYear?.let { tags.add(it) }
         data.ageRating?.let { tags.add(it) }
         data.countryName?.let { tags.add(it) }
 
-        val actors = data.actors?.mapNotNull { a ->
-            a.name?.let { newActor(it, imgUrl(a.photo), a.roleName) }
+        // الممثلون عبر ActorData (نسخ CloudStream الحديثة)
+        val actors: List<ActorData>? = data.actors?.mapNotNull { a ->
+            a.name?.let {
+                ActorData(
+                    name = it,
+                    image = imgUrl(a.photo),
+                    role = a.roleName
+                )
+            }
         }
 
         if (isMovie) {
@@ -306,7 +324,7 @@ class OscarTvProvider : MainAPI() {
                 this.plot = description
                 this.year = data.releaseYear?.toIntOrNull()
                 this.tags = tags
-                this.rating = rating
+                this.score = rating?.let { Score(it, 100) }
                 this.actors = actors
             }
         }
@@ -341,8 +359,6 @@ class OscarTvProvider : MainAPI() {
                             this.episode = epNum
                             this.posterUrl = epPoster
                             this.description = ep.description
-                            this.duration = ep.duration?.div(60)
-                            this.rating = ratingToInt(ep.imdbRating)
                         }
                     )
                 }
@@ -378,8 +394,6 @@ class OscarTvProvider : MainAPI() {
                             this.episode = epNum
                             this.posterUrl = epPoster
                             this.description = ep.description
-                            this.duration = ep.duration?.div(60)
-                            this.rating = ratingToInt(ep.imdbRating)
                         }
                     )
                 }
@@ -393,10 +407,12 @@ class OscarTvProvider : MainAPI() {
             this.plot = description
             this.year = data.releaseYear?.toIntOrNull()
             this.tags = tags
-            this.rating = rating
+            this.score = rating?.let { Score(it, 100) }
             this.actors = actors
         }
     }
+
+    // ==================== Load Links ====================
 
     override suspend fun loadLinks(
         data: String,
@@ -447,6 +463,8 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
+
+    // ==================== Data Classes ====================
 
     data class HomeRoot(@JsonProperty("data") val data: HomeData?)
 
