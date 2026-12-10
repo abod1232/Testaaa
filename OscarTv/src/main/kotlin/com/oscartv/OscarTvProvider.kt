@@ -10,6 +10,7 @@ import com.fasterxml.jackson.annotation.JsonProperty
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
+import kotlinx.coroutines.coroutineScope
 import java.util.UUID
 
 class OscarTvProvider : MainAPI() {
