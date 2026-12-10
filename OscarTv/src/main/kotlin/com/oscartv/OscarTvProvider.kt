@@ -10,7 +10,6 @@ import com.fasterxml.jackson.annotation.JsonProperty
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
-import kotlinx.coroutines.coroutineScope
 import java.util.UUID
 
 class OscarTvProvider : MainAPI() {
@@ -31,6 +30,8 @@ class OscarTvProvider : MainAPI() {
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
+
+    // ==================== Helpers ====================
 
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
@@ -66,6 +67,23 @@ class OscarTvProvider : MainAPI() {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
+    /** "7.5" → 75 (range 0-100 as CloudStream requires) */
+    private fun ratingToInt(s: String?): Int? =
+        s?.toDoubleOrNull()?.let { (it * 10).toInt().coerceIn(0, 100) }
+
+    /** أول قيمة غير فارغة من المرشحين، مع fixUrlNull */
+    private fun pickPoster(vararg candidates: String?): String? =
+        candidates.firstOrNull { !it.isNullOrBlank() }?.let { fixUrlNull(it) }
+
+    /** بناء URL كامل لصورة من مسار نسبي */
+    private fun imgUrl(path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        val p = if (path.startsWith("http")) path else "$mainUrl$path"
+        return fixUrlNull(p)
+    }
+
+    // ==================== HTTP ====================
+
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -89,6 +107,7 @@ class OscarTvProvider : MainAPI() {
         )
         return app.get(url, headers = headers).text
     }
+
     private suspend fun appGetUrl(fullUrl: String): String {
         if (!fullUrl.startsWith(mainUrl)) {
             return app.get(fullUrl).text
@@ -107,6 +126,8 @@ class OscarTvProvider : MainAPI() {
         return appGet(path, params)
     }
 
+    // ==================== Main Page ====================
+
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
         "/api/movies/?page=" to "الأفلام",
@@ -117,144 +138,159 @@ class OscarTvProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val path = request.data
         val results = mutableListOf<SearchResponse>()
+        val seenIds = mutableSetOf<String>()
+
+        fun addItem(item: MediaItem, forcedType: TvType?) {
+            val id = item.itemId ?: item.id ?: return
+            val type = forcedType ?: when (item.itemType) {
+                "movie" -> TvType.Movie
+                "anime" -> TvType.Anime
+                else -> TvType.TvSeries
+            }
+            val key = "$type:$id"
+            if (!seenIds.add(key)) return
+            val title = item.titleAr ?: item.titleEn ?: item.seriesTitle ?: "مجهول"
+            val poster = pickPoster(item.poster, item.seriesPoster, item.thumbnail, item.banner, item.seriesBanner)
+            val detailUrl = when (type) {
+                TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
+                TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
+                else -> "$mainUrl/api/series/show.php?id=$id"
+            }
+            results.add(
+                newTvSeriesSearchResponse(title, detailUrl, type) {
+                    this.posterUrl = poster
+                    this.year = item.releaseYear?.toIntOrNull()
+                    this.plot = item.story
+                }
+            )
+        }
 
         try {
             if (path == "/api/v2/home.php") {
                 val responseString = appGet(path, mapOf("app_version" to "19"))
-                val parsed = parseJson<HomeRoot>(responseString)
 
-                parsed.data?.sections?.forEach { section ->
-                    section.items?.forEach { item ->
-                        val id = item.id ?: item.itemId ?: return@forEach
-                        val title = item.titleAr ?: item.titleEn ?: item.seriesTitle ?: "مجهول"
-                        val poster = fixUrlNull(item.poster ?: item.seriesPoster ?: item.banner)
-                        val type = when (item.itemType) {
-                            "movie" -> TvType.Movie
-                            "anime" -> TvType.Anime
-                            else -> TvType.TvSeries
-                        }
-                        val detailUrl = when (type) {
-                            TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
-                            TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
-                            else -> "$mainUrl/api/series/show.php?id=$id"
-                        }
-                        results.add(
-                            newTvSeriesSearchResponse(title, detailUrl, type) {
-                                this.posterUrl = poster
-                            }
-                        )
+                // 1) محاولة القراءة كـ { data: { sections: [{items:[...]}] } }
+                val asSections = try { parseJson<HomeRoot>(responseString) } catch (_: Exception) { null }
+                if (asSections?.data?.sections != null) {
+                    asSections.data.sections.forEach { section ->
+                        section.items?.forEach { addItem(it, null) }
                     }
+                } else if (asSections?.data?.items != null) {
+                    asSections.data.items.forEach { addItem(it, null) }
+                } else {
+                    // 2) محاولة القراءة كـ { data: [...] } مباشرة
+                    val asList = try { parseJson<GenericListRoot>(responseString) } catch (_: Exception) { null }
+                    asList?.data?.forEach { addItem(it, null) }
                 }
             } else {
                 val fullPath = "$path$page&limit=20"
                 val responseString = appGet(fullPath)
                 val parsed = parseJson<GenericListRoot>(responseString)
 
-                val type = when {
+                val forcedType = when {
                     path.contains("movies") -> TvType.Movie
                     path.contains("anime") -> TvType.Anime
                     else -> TvType.TvSeries
                 }
 
-                parsed.data?.forEach { item ->
-                    val id = item.id ?: return@forEach
-                    val title = item.titleAr ?: item.titleEn ?: "مجهول"
-                    val poster = fixUrlNull(item.poster)
-                    val detailUrl = when (type) {
-                        TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
-                        TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
-                        else -> "$mainUrl/api/series/show.php?id=$id"
-                    }
-                    results.add(
-                        newTvSeriesSearchResponse(title, detailUrl, type) {
-                            this.posterUrl = poster
-                        }
-                    )
-                }
+                parsed.data?.forEach { addItem(it, forcedType) }
             }
         } catch (_: Exception) {}
 
         return newHomePageResponse(request.name, results)
     }
-override suspend fun search(query: String): List<SearchResponse>? {
-    return search(query, 1)?.items
-}
 
-override suspend fun search(query: String, page: Int): SearchResponseList? {
-    val allResults = mutableListOf<SearchResponse>()
-    var anyHasMore = false
-    val sections = listOf(
-        Triple("/api/movies/", TvType.Movie, "movies"),
-        Triple("/api/series/", TvType.TvSeries, "series"),
-        Triple("/api/anime/", TvType.Anime, "anime")
-    )
+    // ==================== Search (infinite scroll) ====================
 
-    for ((path, type, _) in sections) {
-        val (items, hasMore) = searchSection(path, query, page, type)
-        allResults.addAll(items)
-        if (hasMore) anyHasMore = true
+    override suspend fun search(query: String): List<SearchResponse>? {
+        return search(query, 1)?.items
     }
 
-    return newSearchResponseList(allResults, anyHasMore)
-}
-private suspend fun searchSection(
-    path: String,
-    query: String,
-    page: Int,
-    type: TvType
-): Pair<List<SearchResponse>, Boolean> {
-    val responseString = try {
-        appGet(
-            path,
-            mapOf(
-                "search" to query,
-                "page" to page.toString(),
-                "limit" to "20"
-            )
+    override suspend fun search(query: String, page: Int): SearchResponseList? {
+        val allResults = mutableListOf<SearchResponse>()
+        var anyHasMore = false
+        val sections = listOf(
+            Triple("/api/movies/", TvType.Movie, "movies"),
+            Triple("/api/series/", TvType.TvSeries, "series"),
+            Triple("/api/anime/", TvType.Anime, "anime")
         )
-    } catch (e: Exception) {
-        return Pair(emptyList(), false)
-    }
 
-    val parsed = try {
-        parseJson<SectionListRoot>(responseString)
-    } catch (e: Exception) {
-        return Pair(emptyList(), false)
-    }
-
-    val data = parsed.data ?: return Pair(emptyList(), false)
-    val results = mutableListOf<SearchResponse>()
-
-    for (item in data) {
-        val id = item.id ?: continue
-        val title = item.titleAr ?: item.titleEn ?: "مجهول"
-        val poster = fixUrlNull(item.poster)
-        val detailUrl = when (type) {
-            TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
-            TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
-            else -> "$mainUrl/api/series/show.php?id=$id"
+        for ((path, type, _) in sections) {
+            val (items, hasMore) = searchSection(path, query, page, type)
+            allResults.addAll(items)
+            if (hasMore) anyHasMore = true
         }
-        val searchResponse = when (type) {
-            TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
-                this.posterUrl = poster
-            }
-            TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
-                this.posterUrl = poster
-            }
-            else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
-                this.posterUrl = poster
-            }
-        }
-        results.add(searchResponse)
-    }
-    val totalPages = parsed.pagination?.totalPages
-    val hasMore = when {
-        totalPages != null -> page < totalPages
-        else -> data.size >= 20
+
+        return newSearchResponseList(allResults, anyHasMore)
     }
 
-    return Pair(results, hasMore)
-}
+    private suspend fun searchSection(
+        path: String,
+        query: String,
+        page: Int,
+        type: TvType
+    ): Pair<List<SearchResponse>, Boolean> {
+        val responseString = try {
+            appGet(
+                path,
+                mapOf(
+                    "search" to query,
+                    "page" to page.toString(),
+                    "limit" to "20"
+                )
+            )
+        } catch (e: Exception) {
+            return Pair(emptyList(), false)
+        }
+
+        val parsed = try {
+            parseJson<SectionListRoot>(responseString)
+        } catch (e: Exception) {
+            return Pair(emptyList(), false)
+        }
+
+        val data = parsed.data ?: return Pair(emptyList(), false)
+        val results = mutableListOf<SearchResponse>()
+
+        for (item in data) {
+            val id = item.id ?: continue
+            val title = item.titleAr ?: item.titleEn ?: "مجهول"
+            val poster = pickPoster(item.poster, item.seriesPoster, item.thumbnail, item.banner)
+            val detailUrl = when (type) {
+                TvType.Movie -> "$mainUrl/api/movies/show.php?id=$id"
+                TvType.Anime -> "$mainUrl/api/anime/show.php?id=$id"
+                else -> "$mainUrl/api/series/show.php?id=$id"
+            }
+            val searchResponse = when (type) {
+                TvType.Movie -> newMovieSearchResponse(title, detailUrl, TvType.Movie) {
+                    this.posterUrl = poster
+                    this.year = item.releaseYear?.toIntOrNull()
+                    this.plot = item.story
+                }
+                TvType.Anime -> newAnimeSearchResponse(title, detailUrl, TvType.Anime) {
+                    this.posterUrl = poster
+                    this.year = item.releaseYear?.toIntOrNull()
+                    this.plot = item.story
+                }
+                else -> newTvSeriesSearchResponse(title, detailUrl, TvType.TvSeries) {
+                    this.posterUrl = poster
+                    this.year = item.releaseYear?.toIntOrNull()
+                    this.plot = item.story
+                }
+            }
+            results.add(searchResponse)
+        }
+
+        val totalPages = parsed.pagination?.totalPages
+        val hasMore = when {
+            totalPages != null -> page < totalPages
+            else -> data.size >= 20
+        }
+
+        return Pair(results, hasMore)
+    }
+
+    // ==================== Load (detail + episodes) ====================
 
     override suspend fun load(url: String): LoadResponse {
         val responseString = appGetUrl(url)
@@ -262,15 +298,31 @@ private suspend fun searchSection(
         val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
 
         val title = data.titleAr ?: data.titleEn ?: "مجهول"
-        val poster = fixUrlNull(data.poster)
+        val poster = pickPoster(data.poster, data.banner)
         val description = data.story
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
+        val rating = ratingToInt(data.rating)
+
+        // الوسوم: genres + year + age + country
+        val tags = mutableListOf<String>()
+        data.genres?.forEach { if (it.isNotBlank()) tags.add(it) }
+        data.releaseYear?.let { tags.add(it) }
+        data.ageRating?.let { tags.add(it) }
+        data.countryName?.let { tags.add(it) }
+
+        val actors = data.actors?.mapNotNull { a ->
+            a.name?.let { newActor(it, imgUrl(a.photo), a.roleName) }
+        }
 
         if (isMovie) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
                 this.posterUrl = poster
                 this.plot = description
+                this.year = data.releaseYear?.toIntOrNull()
+                this.tags = tags
+                this.rating = rating
+                this.actors = actors
             }
         }
 
@@ -280,17 +332,32 @@ private suspend fun searchSection(
             val seasons: List<SeasonItem> = data.seasons ?: emptyList()
             for (season in seasons) {
                 val seasonId = season.id ?: continue
-                val epsResponse = appGet("/api/anime/episodes/", mapOf("season_id" to seasonId.toString()))
+                val epsResponse = appGet(
+                    "/api/anime/episodes/",
+                    mapOf(
+                        "season_id" to seasonId.toString(),
+                        "per_page" to "1000",
+                        "sort" to "desc"
+                    )
+                )
                 val epsParsed = parseJson<EpisodesRoot>(epsResponse)
-
                 val epsList: List<EpisodeItem> = epsParsed.data ?: emptyList()
+                val seasonFallbackPoster = imgUrl(season.poster) ?: poster
+
                 for (ep in epsList) {
                     val epId = ep.id ?: continue
                     val epNum = ep.episodeNumber ?: 1
+                    val epPoster = imgUrl(ep.thumbnail)
+                        ?: imgUrl(ep.seriesPoster)
+                        ?: seasonFallbackPoster
                     episodes.add(
                         newEpisode("$mainUrl/api/anime/episodes/show.php?id=$epId") {
-                            this.name = "الحلقة $epNum"
+                            this.name = ep.title?.takeIf { it.isNotBlank() } ?: "الحلقة $epNum"
                             this.episode = epNum
+                            this.posterUrl = epPoster
+                            this.description = ep.description
+                            this.duration = ep.duration?.div(60)
+                            this.rating = ratingToInt(ep.imdbRating)
                         }
                     )
                 }
@@ -299,21 +366,35 @@ private suspend fun searchSection(
             val seriesId = data.id ?: 0
             val seasonsResp = appGet("/api/seasons/", mapOf("series_id" to seriesId.toString()))
             val seasonsParsed = parseJson<SeasonsRoot>(seasonsResp)
-
             val seasons: List<SeasonItem> = seasonsParsed.data ?: emptyList()
+
             for (season in seasons) {
                 val seasonId = season.id ?: continue
-                val epsResp = appGet("/api/episodes/", mapOf("season_id" to seasonId.toString()))
+                val epsResp = appGet(
+                    "/api/episodes/",
+                    mapOf(
+                        "season_id" to seasonId.toString(),
+                        "per_page" to "1000"
+                    )
+                )
                 val epsParsed = parseJson<EpisodesRoot>(epsResp)
-
                 val epsList: List<EpisodeItem> = epsParsed.data ?: emptyList()
+                val seasonFallbackPoster = imgUrl(season.poster) ?: poster
+
                 for (ep in epsList) {
                     val epId = ep.id ?: continue
                     val epNum = ep.episodeNumber ?: 1
+                    val epPoster = imgUrl(ep.thumbnail)
+                        ?: imgUrl(ep.seriesPoster)
+                        ?: seasonFallbackPoster
                     episodes.add(
                         newEpisode("$mainUrl/api/episodes/show.php?id=$epId") {
-                            this.name = "الحلقة $epNum"
+                            this.name = ep.title?.takeIf { it.isNotBlank() } ?: "الحلقة $epNum"
                             this.episode = epNum
+                            this.posterUrl = epPoster
+                            this.description = ep.description
+                            this.duration = ep.duration?.div(60)
+                            this.rating = ratingToInt(ep.imdbRating)
                         }
                     )
                 }
@@ -325,8 +406,14 @@ private suspend fun searchSection(
         return newTvSeriesLoadResponse(title, url, tvType, episodes) {
             this.posterUrl = poster
             this.plot = description
+            this.year = data.releaseYear?.toIntOrNull()
+            this.tags = tags
+            this.rating = rating
+            this.actors = actors
         }
     }
+
+    // ==================== Load Links ====================
 
     override suspend fun loadLinks(
         data: String,
@@ -362,85 +449,159 @@ private suspend fun searchSection(
 
             val extractor = newExtractorLink(
                 source = this.name,
-                name = listOfNotNull(label, qualityStr.takeIf { it.isNotBlank() && it != "متعدد" }).joinToString(" "),
+                name = listOfNotNull(label, qualityStr.takeIf { it.isNotBlank() && it != "متعدد" })
+                    .joinToString(" "),
                 url = u,
                 type = linkType
             ) {
                 this.headers = linkHeaders
                 this.quality = qualityStr.replace("p", "").toIntOrNull()
-                    ?.let { q -> Qualities.entries.firstOrNull { it.value == q }?.value } ?: Qualities.Unknown.value
+                    ?.let { q -> Qualities.entries.firstOrNull { it.value == q }?.value }
+                    ?: Qualities.Unknown.value
             }
 
             callback(extractor)
         }
         return true
     }
+
+    // ==================== Data Classes ====================
+
     data class HomeRoot(@JsonProperty("data") val data: HomeData?)
-    data class HomeData(@JsonProperty("sections") val sections: List<HomeSection>?)
+
+    data class HomeData(
+        @JsonProperty("sections") val sections: List<HomeSection>?,
+        @JsonProperty("data") val items: List<MediaItem>?
+    )
+
     data class HomeSection(
         @JsonProperty("title_ar") val titleAr: String?,
-        @JsonProperty("items") val items: List<HomeItem>?
+        @JsonProperty("items") val items: List<MediaItem>?
     )
-    data class HomeItem(
+
+    data class GenericListRoot(
+        @JsonProperty("data") val data: List<MediaItem>?,
+        @JsonProperty("pagination") val pagination: PaginationRoot?
+    )
+
+    data class SectionListRoot(
+        @JsonProperty("data") val data: List<MediaItem>?,
+        @JsonProperty("pagination") val pagination: PaginationRoot?
+    )
+
+    data class SearchRoot(@JsonProperty("data") val data: SearchData?)
+    data class SearchData(
+        @JsonProperty("series") val series: ItemContainer?,
+        @JsonProperty("movies") val movies: ItemContainer?,
+        @JsonProperty("anime") val anime: ItemContainer?,
+        @JsonProperty("pagination") val pagination: PaginationRoot?
+    )
+    data class ItemContainer(@JsonProperty("data") val data: List<MediaItem>?)
+
+    data class PaginationRoot(
+        @JsonProperty("total_pages") val totalPages: Int?,
+        @JsonProperty("current_page") val currentPage: Int?,
+        @JsonProperty("total") val total: Int?,
+        @JsonProperty("has_more") val hasMore: Boolean?
+    )
+
+    /** يغطي: عناصر الرئيسية + القوائم + نتائج البحث + الحلقات */
+    data class MediaItem(
         @JsonProperty("id") val id: Int?,
+        @JsonProperty("item_type") val itemType: String?,
         @JsonProperty("item_id") val itemId: Int?,
+        @JsonProperty("series_id") val seriesId: Int?,
         @JsonProperty("title_ar") val titleAr: String?,
         @JsonProperty("title_en") val titleEn: String?,
         @JsonProperty("series_title") val seriesTitle: String?,
-        @JsonProperty("item_type") val itemType: String?,
+        @JsonProperty("story") val story: String?,
         @JsonProperty("poster") val poster: String?,
         @JsonProperty("series_poster") val seriesPoster: String?,
-        @JsonProperty("banner") val banner: String?
-    )
-    data class GenericListRoot(@JsonProperty("data") val data: List<MediaItem>?)
-
-    data class SearchRoot(@JsonProperty("data") val data: SearchData?)
-
-data class SearchData(
-    @JsonProperty("series") val series: ItemContainer?,
-    @JsonProperty("movies") val movies: ItemContainer?,
-    @JsonProperty("anime") val anime: ItemContainer?,
-    @JsonProperty("pagination") val pagination: PaginationRoot?
-)
-
-data class PaginationRoot(
-    @JsonProperty("total_pages") val totalPages: Int?,
-    @JsonProperty("current_page") val currentPage: Int?,
-    @JsonProperty("total") val total: Int?,
-    @JsonProperty("has_more") val hasMore: Boolean?
-)
-    data class ItemContainer(@JsonProperty("data") val data: List<MediaItem>?)
-    data class MediaItem(
-        @JsonProperty("id") val id: Int?,
-        @JsonProperty("title_ar") val titleAr: String?,
-        @JsonProperty("title_en") val titleEn: String?,
-        @JsonProperty("poster") val poster: String?
+        @JsonProperty("banner") val banner: String?,
+        @JsonProperty("series_banner") val seriesBanner: String?,
+        @JsonProperty("thumbnail") val thumbnail: String?,
+        @JsonProperty("trailer_url") val trailerUrl: String?,
+        @JsonProperty("rating") val rating: String?,
+        @JsonProperty("rating_count") val ratingCount: Int?,
+        @JsonProperty("views_count") val viewsCount: Int?,
+        @JsonProperty("release_year") val releaseYear: String?,
+        @JsonProperty("release_date") val releaseDate: String?,
+        @JsonProperty("status") val status: String?,
+        @JsonProperty("language") val language: String?,
+        @JsonProperty("country") val country: String?,
+        @JsonProperty("age_rating") val ageRating: String?,
+        @JsonProperty("content_type") val contentType: String?,
+        @JsonProperty("episode_count") val episodeCount: Int?,
+        @JsonProperty("duration") val duration: Int?,
+        @JsonProperty("genres") val genres: List<String>?,
+        @JsonProperty("qualities") val qualities: String?
     )
 
     data class DetailRoot(@JsonProperty("data") val data: MediaDetail?)
+
     data class MediaDetail(
         @JsonProperty("id") val id: Int?,
         @JsonProperty("title_ar") val titleAr: String?,
         @JsonProperty("title_en") val titleEn: String?,
         @JsonProperty("story") val story: String?,
         @JsonProperty("poster") val poster: String?,
+        @JsonProperty("banner") val banner: String?,
+        @JsonProperty("rating") val rating: String?,
+        @JsonProperty("rating_count") val ratingCount: Int?,
+        @JsonProperty("views_count") val viewsCount: Int?,
+        @JsonProperty("release_date") val releaseDate: String?,
+        @JsonProperty("release_year") val releaseYear: String?,
+        @JsonProperty("language") val language: String?,
+        @JsonProperty("country") val country: String?,
+        @JsonProperty("country_name") val countryName: String?,
+        @JsonProperty("status") val status: String?,
+        @JsonProperty("age_rating") val ageRating: String?,
+        @JsonProperty("content_type") val contentType: String?,
+        @JsonProperty("duration") val duration: Int?,
+        @JsonProperty("genres") val genres: List<String>?,
+        @JsonProperty("actors") val actors: List<Actor>?,
+        @JsonProperty("crew") val crew: List<Actor>?,
         @JsonProperty("seasons") val seasons: List<SeasonItem>?
     )
+
+    data class Actor(
+        @JsonProperty("id") val id: Int?,
+        @JsonProperty("name") val name: String?,
+        @JsonProperty("photo") val photo: String?,
+        @JsonProperty("role_name") val roleName: String?
+    )
+
     data class SeasonItem(
         @JsonProperty("id") val id: Int?,
-        @JsonProperty("season_number") val seasonNumber: Int?
+        @JsonProperty("season_number") val seasonNumber: Int?,
+        @JsonProperty("title") val title: String?,
+        @JsonProperty("poster") val poster: String?,
+        @JsonProperty("release_year") val releaseYear: String?,
+        @JsonProperty("release_date") val releaseDate: String?,
+        @JsonProperty("episodes_count") val episodesCount: Int?
     )
 
     data class SeasonsRoot(@JsonProperty("data") val data: List<SeasonItem>?)
+
     data class EpisodesRoot(@JsonProperty("data") val data: List<EpisodeItem>?)
+
     data class EpisodeItem(
         @JsonProperty("id") val id: Int?,
-        @JsonProperty("episode_number") val episodeNumber: Int?
+        @JsonProperty("season_id") val seasonId: Int?,
+        @JsonProperty("episode_number") val episodeNumber: Int?,
+        @JsonProperty("title") val title: String?,
+        @JsonProperty("description") val description: String?,
+        @JsonProperty("thumbnail") val thumbnail: String?,
+        @JsonProperty("duration") val duration: Int?,
+        @JsonProperty("air_date") val airDate: String?,
+        @JsonProperty("series_poster") val seriesPoster: String?,
+        @JsonProperty("series_banner") val seriesBanner: String?,
+        @JsonProperty("qualities") val qualities: String?,
+        @JsonProperty("watch_links_count") val watchLinksCount: Int?,
+        @JsonProperty("download_links_count") val downloadLinksCount: Int?,
+        @JsonProperty("imdb_rating") val imdbRating: String?,
+        @JsonProperty("imdb_votes") val imdbVotes: Int?
     )
-    data class SectionListRoot(
-    @JsonProperty("data") val data: List<MediaItem>?,
-    @JsonProperty("pagination") val pagination: PaginationRoot?
-)
 
     data class EpisodeDetailRoot(@JsonProperty("data") val data: EpisodeDetailData?)
     data class EpisodeDetailData(@JsonProperty("watch_links") val watchLinks: List<WatchLink>?)
