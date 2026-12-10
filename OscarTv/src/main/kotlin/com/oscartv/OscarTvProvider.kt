@@ -1,11 +1,11 @@
 package com.oscartv
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import com.lagradost.cloudstream3.app
 import com.fasterxml.jackson.annotation.JsonProperty
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -139,13 +139,13 @@ class OscarTvProvider : MainAPI() {
         val episodes = mutableListOf<Episode>()
 
         if (isAnime) {
-            val seasons = data.seasons ?: emptyList()
+            val seasons: List<SeasonItem> = data.seasons ?: emptyList()
             for (season in seasons) {
                 val seasonId = season.id ?: continue
                 val epsResponse = appGet("/api/anime/episodes/", mapOf("season_id" to seasonId.toString()))
                 val epsParsed = parseJson<EpisodesRoot>(epsResponse)
 
-                val epsList = epsParsed.data ?: emptyList()
+                val epsList: List<EpisodeItem> = epsParsed.data ?: emptyList()
                 for (ep in epsList) {
                     val epId = ep.id ?: continue
                     val epNum = ep.episodeNumber ?: 1
@@ -162,13 +162,13 @@ class OscarTvProvider : MainAPI() {
             val seasonsResp = appGet("/api/seasons/", mapOf("series_id" to seriesId.toString()))
             val seasonsParsed = parseJson<SeasonsRoot>(seasonsResp)
 
-            val seasons = seasonsParsed.data ?: emptyList()
+            val seasons: List<SeasonItem> = seasonsParsed.data ?: emptyList()
             for (season in seasons) {
                 val seasonId = season.id ?: continue
                 val epsResp = appGet("/api/episodes/", mapOf("season_id" to seasonId.toString()))
                 val epsParsed = parseJson<EpisodesRoot>(epsResp)
 
-                val epsList = epsParsed.data ?: emptyList()
+                val epsList: List<EpisodeItem> = epsParsed.data ?: emptyList()
                 for (ep in epsList) {
                     val epId = ep.id ?: continue
                     val epNum = ep.episodeNumber ?: 1
@@ -183,9 +183,10 @@ class OscarTvProvider : MainAPI() {
         }
 
         return if (isAnime) {
-            newAnimeLoadResponse(title, url, TvType.Anime, episodes) {
+            newAnimeLoadResponse(title, url, TvType.Anime) {
                 this.posterUrl = poster
                 this.plot = description
+                this.episodes = episodes
             }
         } else {
             newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
@@ -203,10 +204,10 @@ class OscarTvProvider : MainAPI() {
     ): Boolean {
         val resp = app.get(data).text
         val parsed = parseJson<EpisodeDetailRoot>(resp)
-        val watchLinks = parsed.data?.watchLinks ?: return false
+        val watchLinks: List<WatchLink> = parsed.data?.watchLinks ?: return false
 
-        watchLinks.forEach { link ->
-            val u = link.url ?: return@forEach
+        for (link in watchLinks) {
+            val u = link.url ?: continue
             val label = link.serverName ?: "Server"
             val qualityStr = link.quality ?: ""
 
@@ -225,21 +226,23 @@ class OscarTvProvider : MainAPI() {
                 "Accept-Encoding" to "gzip"
             )
 
-            callback(
-                newExtractorLink(
-                    source = this.name,
-                    name = listOfNotNull(label, qualityStr.takeIf { it.isNotBlank() && it != "متعدد" }).joinToString(" "),
-                    url = u,
-                    type = linkType
-                ) {
-                    this.headers = linkHeaders
-                    this.quality = qualityStr.replace("p", "").toIntOrNull()
-                        ?.let { q -> Qualities.entries.firstOrNull { it.value == q }?.value } ?: Qualities.Unknown.value
-                }
-            )
+            val extractor = newExtractorLink(
+                source = this.name,
+                name = listOfNotNull(label, qualityStr.takeIf { it.isNotBlank() && it != "متعدد" }).joinToString(" "),
+                url = u,
+                type = linkType
+            ) {
+                this.headers = linkHeaders
+                this.quality = qualityStr.replace("p", "").toIntOrNull()
+                    ?.let { q -> Qualities.entries.firstOrNull { it.value == q }?.value } ?: Qualities.Unknown.value
+            }
+
+            callback(extractor)
         }
         return true
     }
+
+    // Data Classes
     data class SearchRoot(@JsonProperty("data") val data: SearchData?)
     data class SearchData(
         @JsonProperty("series") val series: ItemContainer?,
