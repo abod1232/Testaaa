@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -30,6 +31,8 @@ class OscarTvProvider : MainAPI() {
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
+
+    // ==================== Helpers ====================
 
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
@@ -80,6 +83,8 @@ class OscarTvProvider : MainAPI() {
         return fixUrlNull(p)
     }
 
+    // ==================== HTTP ====================
+
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -122,6 +127,8 @@ class OscarTvProvider : MainAPI() {
         return appGet(path, params)
     }
 
+    // ==================== Main Page ====================
+
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
         "/api/movies/?page=" to "الأفلام",
@@ -135,7 +142,7 @@ class OscarTvProvider : MainAPI() {
         val seenIds = mutableSetOf<String>()
 
         fun addItem(item: MediaItem, forcedType: TvType?) {
-            val id = item.itemId ?: item.id ?: return
+            val id = item.itemId?.toString() ?: item.id?.toString() ?: return
             val type = forcedType ?: when (item.itemType) {
                 "movie" -> TvType.Movie
                 "anime" -> TvType.Anime
@@ -161,6 +168,7 @@ class OscarTvProvider : MainAPI() {
         try {
             if (path == "/api/v2/home.php") {
                 val responseString = appGet(path, mapOf("app_version" to "19"))
+
                 val asSections = try { parseJson<HomeRoot>(responseString) } catch (_: Exception) { null }
                 if (asSections?.data?.sections != null) {
                     asSections.data.sections.forEach { section ->
@@ -189,6 +197,8 @@ class OscarTvProvider : MainAPI() {
 
         return newHomePageResponse(request.name, results)
     }
+
+    // ==================== Search (infinite scroll) ====================
 
     override suspend fun search(query: String): List<SearchResponse>? {
         return search(query, 1)?.items
@@ -275,6 +285,8 @@ class OscarTvProvider : MainAPI() {
         return Pair(results, hasMore)
     }
 
+    // ==================== Load (detail + episodes) ====================
+
     override suspend fun load(url: String): LoadResponse {
         val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
@@ -286,11 +298,22 @@ class OscarTvProvider : MainAPI() {
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
         val rating = ratingToFloat10(data.rating)
+
+        // الوسوم: استخراج آمن للتصنيفات سواء كانت نصوصاً أو كائنات (Objects)
         val tags = mutableListOf<String>()
-        data.genres?.forEach { if (it.isNotBlank()) tags.add(it) }
+        data.genres?.forEach { item ->
+            val name = when (item) {
+                is String -> item
+                is Map<*, *> -> (item["name"] ?: item["title"] ?: item["name_ar"] ?: item["name_en"])?.toString()
+                else -> null
+            }
+            if (!name.isNullOrBlank()) tags.add(name.trim())
+        }
         data.releaseYear?.let { tags.add(it) }
         data.ageRating?.let { tags.add(it) }
         data.countryName?.let { tags.add(it) }
+
+        // الممثلون
         val actors: List<ActorData>? = data.actors?.mapNotNull { a ->
             val n = a.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val img = imgUrl(a.photo) ?: "defaultImages/not_available.jpg"
@@ -394,6 +417,8 @@ class OscarTvProvider : MainAPI() {
         }
     }
 
+    // ==================== Load Links ====================
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -444,147 +469,139 @@ class OscarTvProvider : MainAPI() {
         return true
     }
 
+    // ==================== Data Classes ====================
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeRoot(@JsonProperty("data") val data: HomeData?)
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeData(
         @JsonProperty("sections") val sections: List<HomeSection>?,
         @JsonProperty("data") val items: List<MediaItem>?
     )
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeSection(
         @JsonProperty("title_ar") val titleAr: String?,
         @JsonProperty("items") val items: List<MediaItem>?
     )
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class GenericListRoot(
         @JsonProperty("data") val data: List<MediaItem>?,
         @JsonProperty("pagination") val pagination: PaginationRoot?
     )
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class SectionListRoot(
         @JsonProperty("data") val data: List<MediaItem>?,
         @JsonProperty("pagination") val pagination: PaginationRoot?
     )
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class SearchRoot(@JsonProperty("data") val data: SearchData?)
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class SearchData(
         @JsonProperty("series") val series: ItemContainer?,
         @JsonProperty("movies") val movies: ItemContainer?,
         @JsonProperty("anime") val anime: ItemContainer?,
         @JsonProperty("pagination") val pagination: PaginationRoot?
     )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class ItemContainer(@JsonProperty("data") val data: List<MediaItem>?)
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class PaginationRoot(
-        @JsonProperty("total_pages") val totalPages: Int?,
-        @JsonProperty("current_page") val currentPage: Int?,
-        @JsonProperty("total") val total: Int?,
-        @JsonProperty("has_more") val hasMore: Boolean?
+        @JsonProperty("total_pages") val totalPages: Int?
     )
 
-    /** يغطي: عناصر الرئيسية + القوائم + نتائج البحث + الحلقات */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class MediaItem(
-        @JsonProperty("id") val id: Int?,
+        @JsonProperty("id") val id: Any?,
+        @JsonProperty("item_id") val itemId: Any?,
         @JsonProperty("item_type") val itemType: String?,
-        @JsonProperty("item_id") val itemId: Int?,
-        @JsonProperty("series_id") val seriesId: Int?,
         @JsonProperty("title_ar") val titleAr: String?,
         @JsonProperty("title_en") val titleEn: String?,
         @JsonProperty("series_title") val seriesTitle: String?,
-        @JsonProperty("story") val story: String?,
         @JsonProperty("poster") val poster: String?,
         @JsonProperty("series_poster") val seriesPoster: String?,
+        @JsonProperty("thumbnail") val thumbnail: String?,
         @JsonProperty("banner") val banner: String?,
         @JsonProperty("series_banner") val seriesBanner: String?,
-        @JsonProperty("thumbnail") val thumbnail: String?,
-        @JsonProperty("trailer_url") val trailerUrl: String?,
-        @JsonProperty("rating") val rating: String?,
-        @JsonProperty("rating_count") val ratingCount: Int?,
-        @JsonProperty("views_count") val viewsCount: Int?,
-        @JsonProperty("release_year") val releaseYear: String?,
-        @JsonProperty("release_date") val releaseDate: String?,
-        @JsonProperty("status") val status: String?,
-        @JsonProperty("language") val language: String?,
-        @JsonProperty("country") val country: String?,
-        @JsonProperty("age_rating") val ageRating: String?,
-        @JsonProperty("content_type") val contentType: String?,
-        @JsonProperty("episode_count") val episodeCount: Int?,
-        @JsonProperty("duration") val duration: Int?,
-        @JsonProperty("genres") val genres: List<String>?,
-        @JsonProperty("qualities") val qualities: String?
+        @JsonProperty("release_year") val releaseYear: String?
     )
 
-    data class DetailRoot(@JsonProperty("data") val data: MediaDetail?)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class DetailRoot(
+        @JsonProperty("data") val data: MediaDetail?
+    )
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class MediaDetail(
-        @JsonProperty("id") val id: Int?,
+        @JsonProperty("id") val id: Any?,
         @JsonProperty("title_ar") val titleAr: String?,
         @JsonProperty("title_en") val titleEn: String?,
         @JsonProperty("story") val story: String?,
         @JsonProperty("poster") val poster: String?,
         @JsonProperty("banner") val banner: String?,
         @JsonProperty("rating") val rating: String?,
-        @JsonProperty("rating_count") val ratingCount: Int?,
-        @JsonProperty("views_count") val viewsCount: Int?,
-        @JsonProperty("release_date") val releaseDate: String?,
         @JsonProperty("release_year") val releaseYear: String?,
-        @JsonProperty("language") val language: String?,
-        @JsonProperty("country") val country: String?,
-        @JsonProperty("country_name") val countryName: String?,
-        @JsonProperty("status") val status: String?,
         @JsonProperty("age_rating") val ageRating: String?,
-        @JsonProperty("content_type") val contentType: String?,
-        @JsonProperty("duration") val duration: Int?,
-        @JsonProperty("genres") val genres: List<String>?,
-        @JsonProperty("actors") val actors: List<Actor>?,
-        @JsonProperty("crew") val crew: List<Actor>?,
+        @JsonProperty("country_name") val countryName: String?,
+        @JsonProperty("genres") val genres: List<Any>?, // التعديل الجوهري: يقبل Objects أو Strings
+        @JsonProperty("actors") val actors: List<ActorItem>?,
         @JsonProperty("seasons") val seasons: List<SeasonItem>?
     )
 
-    data class Actor(
-        @JsonProperty("id") val id: Int?,
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class ActorItem(
         @JsonProperty("name") val name: String?,
         @JsonProperty("photo") val photo: String?,
         @JsonProperty("role_name") val roleName: String?
     )
 
-    data class SeasonItem(
-        @JsonProperty("id") val id: Int?,
-        @JsonProperty("season_number") val seasonNumber: Int?,
-        @JsonProperty("title") val title: String?,
-        @JsonProperty("poster") val poster: String?,
-        @JsonProperty("release_year") val releaseYear: String?,
-        @JsonProperty("release_date") val releaseDate: String?,
-        @JsonProperty("episodes_count") val episodesCount: Int?
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class SeasonsRoot(
+        @JsonProperty("data") val data: List<SeasonItem>?
     )
 
-    data class SeasonsRoot(@JsonProperty("data") val data: List<SeasonItem>?)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class SeasonItem(
+        @JsonProperty("id") val id: Any?,
+        @JsonProperty("poster") val poster: String?
+    )
 
-    data class EpisodesRoot(@JsonProperty("data") val data: List<EpisodeItem>?)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class EpisodesRoot(
+        @JsonProperty("data") val data: List<EpisodeItem>?
+    )
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class EpisodeItem(
-        @JsonProperty("id") val id: Int?,
-        @JsonProperty("season_id") val seasonId: Int?,
+        @JsonProperty("id") val id: Any?,
         @JsonProperty("episode_number") val episodeNumber: Int?,
         @JsonProperty("title") val title: String?,
-        @JsonProperty("description") val description: String?,
         @JsonProperty("thumbnail") val thumbnail: String?,
-        @JsonProperty("duration") val duration: Int?,
-        @JsonProperty("air_date") val airDate: String?,
         @JsonProperty("series_poster") val seriesPoster: String?,
-        @JsonProperty("series_banner") val seriesBanner: String?,
-        @JsonProperty("qualities") val qualities: String?,
-        @JsonProperty("watch_links_count") val watchLinksCount: Int?,
-        @JsonProperty("download_links_count") val downloadLinksCount: Int?,
-        @JsonProperty("imdb_rating") val imdbRating: String?,
-        @JsonProperty("imdb_votes") val imdbVotes: Int?
+        @JsonProperty("description") val description: String?
     )
 
-    data class EpisodeDetailRoot(@JsonProperty("data") val data: EpisodeDetailData?)
-    data class EpisodeDetailData(@JsonProperty("watch_links") val watchLinks: List<WatchLink>?)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class EpisodeDetailRoot(
+        @JsonProperty("data") val data: EpisodeDetailData?
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class EpisodeDetailData(
+        @JsonProperty("watch_links") val watchLinks: List<WatchLink>?
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class WatchLink(
-        @JsonProperty("server_name") val serverName: String?,
         @JsonProperty("url") val url: String?,
+        @JsonProperty("server_name") val serverName: String?,
         @JsonProperty("quality") val quality: String?,
         @JsonProperty("deep_link") val deepLink: String?
     )
