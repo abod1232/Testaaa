@@ -175,10 +175,6 @@ class OscarTvProvider : MainAPI() {
 
         return newHomePageResponse(request.name, results)
     }
-
-
-
-// النسخة الجديدة للتمرير اللانهائي
 override suspend fun search(query: String, page: Int): SearchResponseList? {
     val result = searchPage(query, page)
     return newSearchResponseList(result.items, result.hasMore)
@@ -237,13 +233,9 @@ private suspend fun searchPage(query: String, page: Int): SearchPageResult {
             }
         )
     }
-
-    // === تحديد hasMore ===
-    // السيناريو المفضل: السيرفر يُرجع pagination.total_pages
     val totalPages = parsed.data?.pagination?.totalPages
     val hasMore = when {
         totalPages != null -> page < totalPages
-        // سيناريو بديل: إذا أرجع عدداً كاملاً = limit، احتمال وجود صفحة تالية
         else -> results.size >= 20
     }
 
