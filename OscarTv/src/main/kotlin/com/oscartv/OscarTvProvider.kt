@@ -29,8 +29,6 @@ class OscarTvProvider : MainAPI() {
     private val pkgName = "com.drama.mp4"
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
-
-    // 1. خوارزمية التوقيع (IronGuard)
     private fun generateSignature(path: String, ts: String, nonce: String): String {
         val part1 = "$attestationHash|$pkgName".toByteArray(Charsets.UTF_8)
         val xor1 = part1.map { (it.toInt() xor "OscarTV"[it % 7].toInt()).toByte() }.toByteArray()
@@ -74,8 +72,6 @@ class OscarTvProvider : MainAPI() {
 
         return app.get(url, headers = headers).text
     }
-
-    // 2. الصفحة الرئيسية (Home Page)
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
         "/api/movies/?page=" to "الأفلام",
@@ -145,8 +141,6 @@ class OscarTvProvider : MainAPI() {
 
         return newHomePageResponse(request.name, results)
     }
-
-    // 3. البحث (Search)
     override suspend fun search(query: String): List<SearchResponse> {
         val responseString = appGet("/api/search/all.php", mapOf("q" to query, "limit" to "10", "app_version" to "19"))
         val parsed = try {
@@ -190,8 +184,6 @@ class OscarTvProvider : MainAPI() {
 
         return results
     }
-
-    // 4. جلب التفاصيل والحلقات (Load)
     override suspend fun load(url: String): LoadResponse {
         val responseString = app.get(url).text
         val parsed = parseJson<DetailRoot>(responseString)
@@ -263,8 +255,6 @@ class OscarTvProvider : MainAPI() {
             this.plot = description
         }
     }
-
-    // 5. استخراج الروابط (Load Links)
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -310,8 +300,6 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
-
-    // هياكل البيانات (Data Classes)
     data class HomeRoot(@JsonProperty("data") val data: HomeData?)
     data class HomeData(@JsonProperty("sections") val sections: List<HomeSection>?)
     data class HomeSection(
