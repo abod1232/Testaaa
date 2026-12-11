@@ -8,7 +8,7 @@ import com.lagradost.cloudstream3.plugins.Plugin
 @CloudstreamPlugin
 class OscarTvPlugin : Plugin() {
     override fun load(context: Context) {
-        registerMainAPI(OscarTvProvider())
+        registerMainAPI(OscarTvProvider(context))
         openSettings = { activityContext ->
             (activityContext as? FragmentActivity)?.let { activity ->
                 val settingsFragment = OscarTvSettings()
