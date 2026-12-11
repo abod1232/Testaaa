@@ -44,13 +44,10 @@ class OscarTvProvider(val context: Context) : MainAPI() {
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
 
     private var cachedMainPage: List<MainPageData>? = null
-
-    // ================= V3 STATE =================
     private var v3PrivateKey: PrivateKey? = null
     private var v3KeyId: String? = null
     private var v3DeviceSecret: String? = null
     private var v3AuthToken: String? = null
-    // ============================================
 
     init {
         try {
@@ -129,8 +126,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         val p = if (path.startsWith("http")) path else "$mainUrl$path"
         return fixUrlNull(p)
     }
-
-    // ================= V3 LOGIC =================
     private fun hexToBytes(hex: String): ByteArray {
         val len = hex.length
         val data = ByteArray(len / 2)
@@ -154,8 +149,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         val pubEncoded = keyPair.public.encoded
         val b64 = android.util.Base64.encodeToString(pubEncoded, android.util.Base64.NO_WRAP)
         val formattedPubKey = "-----BEGIN PUBLIC KEY-----\n" + b64.chunked(64).joinToString("\n") + "\n-----END PUBLIC KEY-----\n"
-
-        // 1. Challenge
         val challengePath = "/api/v3/devices/challenge.php"
         val ts1 = (System.currentTimeMillis() / 1000).toString()
         val nonce1 = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -171,8 +164,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         )
         val challengeRes = app.post("$mainUrl$challengePath", headers = headers1, json = mapOf("device_id" to deviceId)).text
         val challenge = parseJson<ChallengeResponse>(challengeRes).challenge ?: throw ErrorLoadingException("Failed to get challenge")
-
-        // 2. Register
         val registerPath = "/api/v3/devices/register.php"
         val ts2 = (System.currentTimeMillis() / 1000).toString()
         val nonce2 = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -295,8 +286,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         val decrypted = cipher.doFinal(combined)
         return String(decrypted, Charsets.UTF_8)
     }
-
-    // ================= REQUEST WRAPPER =================
     private suspend fun appGetV1(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -352,8 +341,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             }
         return appGet(path, params)
     }
-
-    // ================= EXISTING LOGIC =================
     override val mainPage: List<MainPageData>
         get() {
             cachedMainPage?.let { return it }
@@ -834,8 +821,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         }
         return true
     }
-
-    // ================= DATA CLASSES =================
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class ChallengeResponse(@JsonProperty("challenge") val challenge: String? = null)
 
