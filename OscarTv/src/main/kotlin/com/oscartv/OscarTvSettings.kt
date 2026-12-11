@@ -34,8 +34,6 @@ class OscarTvSettings : BottomSheetDialogFragment() {
                 }
                 return pref
             }
-
-            // ================= عام والصفحة الرئيسية =================
             val generalCat = PreferenceCategory(context).apply { title = "عام" }
             screen.addPreference(generalCat)
 
@@ -57,8 +55,6 @@ class OscarTvSettings : BottomSheetDialogFragment() {
                 }
             }
             generalCat.addPreference(clearCachePref)
-
-            // ================= الفئات الثابتة الأساسية =================
             val fixedCat = PreferenceCategory(context).apply { title = "الفئات الثابتة الأساسية" }
             screen.addPreference(fixedCat)
 
