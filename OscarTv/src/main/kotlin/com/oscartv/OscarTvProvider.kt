@@ -32,8 +32,6 @@ class OscarTvProvider : MainAPI() {
     private val authToken = "196886a6e022e0c8fa5f592e441f6cb6ecb166ef0ec997c490fc00b6f24f1351"
     private val deviceId = "754c79c3-957a-301a-908d-d856eb7a9578"
 
-    // ==================== Helpers ====================
-
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
         for (i in data.indices) {
@@ -85,8 +83,6 @@ class OscarTvProvider : MainAPI() {
         return fixUrlNull(p)
     }
 
-    // ==================== HTTP ====================
-
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -129,8 +125,6 @@ class OscarTvProvider : MainAPI() {
         return appGet(path, params)
     }
 
-    // ==================== Main Page Tabs ====================
-
     override val mainPage = mainPageOf(
         "/api/v2/home.php" to "الرئيسية",
         "/api/movies/?page=" to "الأفلام",
@@ -140,16 +134,12 @@ class OscarTvProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val path = request.data
-
-        // ================= 1. قسم الصفحة الرئيسية المتعدد =================
         if (path == "/api/v2/home.php") {
             if (page > 1) return newHomePageResponse(emptyList(), hasNext = false)
 
             val homePageLists = mutableListOf<HomePageList>()
             val responseString = appGet(path, mapOf("app_version" to "19"))
             val homeRoot = try { parseJson<HomeRoot>(responseString) } catch (_: Exception) { null }
-
-            // أ) البانر العلوي المتحرك (المميز)
             val banners = homeRoot?.data?.banners?.mapNotNull { b ->
                 val id = b.itemId ?: b.id ?: return@mapNotNull null
                 val type = if (b.itemType == "movie") TvType.Movie else TvType.TvSeries
@@ -167,13 +157,9 @@ class OscarTvProvider : MainAPI() {
             if (banners.isNotEmpty()) {
                 homePageLists.add(HomePageList("المميز", banners, isHorizontalImages = true))
             }
-
-            // ب) جميع أقسام وفئات الصفحة الرئيسية
             homeRoot?.data?.sections?.forEach { section ->
                 val sectionTitle = section.titleAr?.takeIf { it.isNotBlank() } ?: section.titleEn ?: return@forEach
                 val secType = section.sectionType ?: ""
-
-                // تخطي الأقسام الدعائية والمباريات الرياضية
                 if (secType == "today_matches" || secType == "promo_banner_section" || secType == "promo_cards_row") {
                     return@forEach
                 }
@@ -240,8 +226,6 @@ class OscarTvProvider : MainAPI() {
 
             return newHomePageResponse(homePageLists, hasNext = false)
         }
-
-        // ================= 2. بقية التبويبات (الأفلام، المسلسلات، الأنمي) =================
         val fullPath = "$path$page&limit=20"
         val responseString = appGet(fullPath)
         val parsed = parseJson<GenericListRoot>(responseString)
@@ -283,8 +267,6 @@ class OscarTvProvider : MainAPI() {
         val hasMore = (parsed.pagination?.totalPages?.let { page < it }) ?: (results.size >= 20)
         return newHomePageResponse(request.name, results, hasNext = hasMore)
     }
-
-    // ==================== Search (infinite scroll) ====================
 
     override suspend fun search(query: String): List<SearchResponse>? {
         return search(query, 1)?.items
@@ -376,10 +358,7 @@ class OscarTvProvider : MainAPI() {
         return Pair(results, hasMore)
     }
 
-    // ==================== Load (detail + episodes) ====================
-
     override suspend fun load(url: String): LoadResponse {
-        // إذا كان الرابط لحلقة مباشرة تم النقر عليها من الصفحة الرئيسية
         if (url.contains("/api/episodes/show.php") || url.contains("/api/anime/episodes/show.php")) {
             val resp = appGetUrl(url)
             val epDetail = try { parseJson<EpisodeDetailRoot>(resp) } catch (_: Exception) { null }
@@ -401,8 +380,6 @@ class OscarTvProvider : MainAPI() {
         val isAnime = url.contains("anime")
         val isMovie = url.contains("movies")
         val ratingScore = ratingToScore(data.rating)
-
-        // الوسوم
         val tags = mutableListOf<String>()
         fun addGenre(item: Any?) {
             when (item) {
@@ -427,8 +404,6 @@ class OscarTvProvider : MainAPI() {
         data.releaseYear?.toString()?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
         data.ageRating?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
         data.countryName?.let { if (it.isNotBlank() && !tags.contains(it)) tags.add(it) }
-
-        // الممثلون
         val actors: List<ActorData>? = data.actors?.mapNotNull { a ->
             val n = a.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val img = imgUrl(a.photo) ?: "defaultImages/not_available.jpg"
@@ -534,8 +509,6 @@ class OscarTvProvider : MainAPI() {
         }
     }
 
-    // ==================== Load Links ====================
-
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -585,8 +558,6 @@ class OscarTvProvider : MainAPI() {
         }
         return true
     }
-
-    // ==================== Data Classes ====================
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeRoot(
