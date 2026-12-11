@@ -32,13 +32,9 @@ class OscarTvSettings : BottomSheetDialogFragment() {
                 }
                 return pref
             }
-
-            // ================= عام =================
             val generalCat = PreferenceCategory(context).apply { title = "عام" }
             screen.addPreference(generalCat)
             generalCat.addPreference(createSwitch("الصفحة الرئيسية (فئات متغيرة تلقائياً)", "oscar_dynamic_home", true))
-
-            // ================= الفئات الثابتة الأساسية =================
             val fixedCat = PreferenceCategory(context).apply { title = "الفئات الثابتة الأساسية" }
             screen.addPreference(fixedCat)
 
