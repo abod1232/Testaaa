@@ -49,8 +49,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         } catch (_: Exception) {}
     }
 
-    // ==================== Dynamic Cache & Memory Logic ====================
-
     private fun isCalledFromSearch(): Boolean {
         return Thread.currentThread().stackTrace.any {
             it.className.contains("SearchViewModel") ||
@@ -92,8 +90,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             } catch (_: Exception) {}
         }
     }
-
-    // ==================== Helpers ====================
 
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
@@ -143,8 +139,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         return fixUrlNull(p)
     }
 
-    // ==================== HTTP ====================
-
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -187,21 +181,15 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         return appGet(path, params)
     }
 
-    // ==================== Main Page Tabs Builder ====================
-
     override val mainPage: List<MainPageData>
         get() {
             cachedMainPage?.let { return it }
 
             val prefs = PreferenceManager.getDefaultSharedPreferences(context)
             val generatedPages = mutableListOf<MainPageData>()
-
-            // 1. البانر
             if (prefs.getBoolean("oscar_banner", true)) {
                 generatedPages.add(mainPageOf("OSCAR_BANNER" to "المميز").first())
             }
-
-            // 2. الفئات الديناميكية (تُقرأ من الذاكرة وتتحدث في الخلفية)
             if (prefs.getBoolean("oscar_dynamic_home", true)) {
                 val savedGroups = getSavedGroups()
                 if (savedGroups.isNotEmpty()) {
@@ -212,8 +200,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
                 } else {
                     generatedPages.add(mainPageOf("/api/v2/home.php" to "الصفحة الرئيسية").first())
                 }
-
-                // فحص التحديثات في الخلفية وتحديث الكاش للمرات القادمة
                 if (!isCalledFromSearch()) {
                     ioSafe {
                         try {
@@ -248,8 +234,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
                     }
                 }
             }
-
-            // 3. الفئات الثابتة الأساسية فقط (الأفلام، المسلسلات، الأنمي، المصارعة)
             if (prefs.getBoolean("oscar_tab_movies", true)) {
                 generatedPages.add(mainPageOf("/api/movies/?page=" to "الأفلام").first())
             }
@@ -269,14 +253,10 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             return generatedPages
         }
 
-    // ==================== Get MainPage ====================
-
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val requestData = request.data ?: ""
         val requestName = request.name ?: "القسم"
         val homePageLists = mutableListOf<HomePageList>()
-
-        // أ) البانر المستقل
         if (requestData == "OSCAR_BANNER") {
             if (page == 1) {
                 val resp = appGet("/api/v2/home.php", mapOf("app_version" to "19"))
@@ -300,8 +280,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             }
             return newHomePageResponse(homePageLists, hasNext = false)
         }
-
-        // ب) تشغيل أول مرة قبل بناء الكاش
         if (requestData == "/api/v2/home.php" && page == 1) {
             val resp = appGet(requestData, mapOf("app_version" to "19"))
             val homeRoot = try { parseJson<HomeRoot>(resp) } catch (_: Exception) { null }
@@ -338,8 +316,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             if (newGroups.isNotEmpty()) saveCachedGroups(newGroups)
             return newHomePageResponse(homePageLists, hasNext = false)
         }
-
-        // ج) التمرير والصفحات لجميع الفئات (الثابتة 4 + الديناميكية المخزنة بالذاكرة)
         var actualUrl = requestData
         if (dynamicUrlCache.containsKey(requestName)) {
             actualUrl = dynamicUrlCache[requestName] ?: requestData
@@ -473,8 +449,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         }
     }
 
-    // ==================== Search ====================
-
     override suspend fun search(query: String): List<SearchResponse>? {
         return search(query, 1)?.items
     }
@@ -554,10 +528,7 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         return Pair(results, hasMore)
     }
 
-    // ==================== Load ====================
-
     override suspend fun load(url: String): LoadResponse {
-        // 1. المصارعة
         if (url.contains("/api/wrestling/show.php")) {
             val resp = appGetUrl(url)
             val parsed = parseJson<WrestlingDetailRoot>(resp)
@@ -588,8 +559,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
                 this.actors = superstars
             }
         }
-
-        // 2. الحلقات الفردية المفتوحة من الصفحة الرئيسية
         if (url.contains("/api/episodes/show.php") || url.contains("/api/anime/episodes/show.php")) {
             val resp = appGetUrl(url)
             val epDetail = try { parseJson<EpisodeDetailRoot>(resp) } catch (_: Exception) { null }
@@ -600,8 +569,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
                 this.plot = epDetail?.data?.description
             }
         }
-
-        // 3. الأفلام والمسلسلات والأنمي
         val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
         val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
@@ -723,8 +690,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         }
     }
 
-    // ==================== Load Links ====================
-
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -771,8 +736,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         }
         return true
     }
-
-    // ==================== Data Classes ====================
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeRoot(
