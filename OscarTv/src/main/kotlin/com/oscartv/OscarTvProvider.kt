@@ -9,7 +9,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import java.net.URLDecoder
@@ -29,7 +28,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
     companion object {
         private const val PLAY_UA = "TDMuaHLS990"
         private const val DEFAULT_COOKIE = "ot=itpud5t.OUQB-Kb-taxmpyChVBpTjE94NpU"
-        private val dynamicUrlCache = mutableMapOf<String, String>()
     }
 
     private val attestationHash = "6e2fcda8631eb49ebcba4ca8ef4c597abe84654c7d3e8096db32bdd21ecf763f"
@@ -43,7 +41,7 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         try {
             PreferenceManager.getDefaultSharedPreferences(context)
                 .registerOnSharedPreferenceChangeListener { _, _ ->
-                    Log.d(name, "⚙️ Settings changed! Refreshing mainPage cache.")
+                    Log.d(name, "⚙️ Settings changed! Refreshing mainPage.")
                     cachedMainPage = null
                 }
         } catch (_: Exception) {}
@@ -54,28 +52,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             it.className.contains("SearchViewModel") ||
             it.className.contains("SearchFragment") ||
             it.className.contains("SearchHelper")
-        }
-    }
-
-    private fun saveCachedGroups(groups: List<Pair<String, String>>) {
-        try {
-            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-            val serialized = groups.joinToString(",,,") { "${it.first}|||${it.second}" }
-            prefs.edit().putString("oscar_cached_groups_v1", serialized).apply()
-        } catch (_: Exception) {}
-    }
-
-    private fun getSavedGroups(): List<Pair<String, String>> {
-        return try {
-            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-            val raw = prefs.getString("oscar_cached_groups_v1", "") ?: ""
-            if (raw.isBlank()) return emptyList()
-            raw.split(",,,").mapNotNull {
-                val parts = it.split("|||")
-                if (parts.size == 2) parts[0] to parts[1] else null
-            }
-        } catch (e: Exception) {
-            emptyList()
         }
     }
 
@@ -90,6 +66,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             } catch (_: Exception) {}
         }
     }
+
+    // ==================== Helpers ====================
 
     private fun xorBytes(data: ByteArray, key: ByteArray): ByteArray {
         val out = ByteArray(data.size)
@@ -139,6 +117,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         return fixUrlNull(p)
     }
 
+    // ==================== HTTP ====================
+
     private suspend fun appGet(path: String, queryParams: Map<String, String>? = null): String {
         val ts = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -181,59 +161,21 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         return appGet(path, params)
     }
 
+    // ==================== Main Page Tabs ====================
+
     override val mainPage: List<MainPageData>
         get() {
             cachedMainPage?.let { return it }
 
             val prefs = PreferenceManager.getDefaultSharedPreferences(context)
             val generatedPages = mutableListOf<MainPageData>()
-            if (prefs.getBoolean("oscar_banner", true)) {
-                generatedPages.add(mainPageOf("OSCAR_BANNER" to "المميز").first())
-            }
+
+            // 1. تبويب الرئيسية (الفئات المتغيرة تلقائياً)
             if (prefs.getBoolean("oscar_dynamic_home", true)) {
-                val savedGroups = getSavedGroups()
-                if (savedGroups.isNotEmpty()) {
-                    savedGroups.forEach { (title, url) ->
-                        generatedPages.add(mainPageOf(url to title).first())
-                        dynamicUrlCache[title] = url
-                    }
-                } else {
-                    generatedPages.add(mainPageOf("/api/v2/home.php" to "الصفحة الرئيسية").first())
-                }
-                if (!isCalledFromSearch()) {
-                    ioSafe {
-                        try {
-                            val resp = appGet("/api/v2/home.php", mapOf("app_version" to "19"))
-                            val homeRoot = parseJson<HomeRoot>(resp)
-                            val newGroups = mutableListOf<Pair<String, String>>()
-
-                            homeRoot.data?.sections?.forEach { sec ->
-                                val title = sec.titleAr?.takeIf { it.isNotBlank() } ?: sec.titleEn ?: return@forEach
-                                val secType = sec.sectionType ?: ""
-                                if (secType == "today_matches" || secType == "promo_banner_section" || secType == "promo_cards_row") return@forEach
-
-                                val catId = sec.contentCategoryFilter ?: (sec.contentFilters?.get("category_id")?.toString()?.toIntOrNull())
-                                val paginationUrl = when {
-                                    secType == "latest_episodes" -> if (catId != null) "/api/episodes/?category_id=$catId&page=" else "/api/episodes/?page="
-                                    secType == "movies" || secType == "movies_top" -> if (catId != null) "/api/movies/?category_id=$catId&page=" else "/api/movies/?page="
-                                    secType == "ongoing_series" -> if (catId != null) "/api/series/?category_id=$catId&status=ongoing&page=" else "/api/series/?status=ongoing&page="
-                                    secType == "latest_additions" -> if (catId != null) "/api/series/?category_id=$catId&page=" else "/api/series/?page="
-                                    secType == "most_viewed" -> "/api/series/?sort=views_desc&page="
-                                    secType == "latest_wrestling" -> "/api/wrestling/?page="
-                                    else -> "/api/series/?page="
-                                }
-                                newGroups.add(title to paginationUrl)
-                            }
-
-                            if (newGroups.isNotEmpty() && newGroups != savedGroups) {
-                                Log.d(name, "🔄 Dynamic categories changed! Updating memory cache.")
-                                saveCachedGroups(newGroups)
-                                cachedMainPage = null
-                            }
-                        } catch (_: Exception) {}
-                    }
-                }
+                generatedPages.add(mainPageOf("/api/v2/home.php" to "الرئيسية").first())
             }
+
+            // 2. الفئات الثابتة الأساسية (4 فقط)
             if (prefs.getBoolean("oscar_tab_movies", true)) {
                 generatedPages.add(mainPageOf("/api/movies/?page=" to "الأفلام").first())
             }
@@ -253,88 +195,73 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             return generatedPages
         }
 
+    // ==================== Get MainPage ====================
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val requestData = request.data ?: ""
         val requestName = request.name ?: "القسم"
-        val homePageLists = mutableListOf<HomePageList>()
-        if (requestData == "OSCAR_BANNER") {
-            if (page == 1) {
-                val resp = appGet("/api/v2/home.php", mapOf("app_version" to "19"))
-                val homeRoot = try { parseJson<HomeRoot>(resp) } catch (_: Exception) { null }
-                val banners = homeRoot?.data?.banners?.mapNotNull { b ->
-                    val id = b.itemId ?: b.id ?: return@mapNotNull null
-                    val type = if (b.itemType == "movie") TvType.Movie else TvType.TvSeries
-                    val title = b.titleAr ?: b.titleEn ?: "مجهول"
-                    val poster = pickPoster(b.banner, b.poster)
-                    val detailUrl = if (type == TvType.Movie) "$mainUrl/api/movies/show.php?id=$id" else "$mainUrl/api/series/show.php?id=$id"
-                    newTvSeriesSearchResponse(title, detailUrl, type) {
-                        this.posterUrl = poster
-                        this.year = b.releaseYear?.toString()?.toIntOrNull()
-                        this.score = ratingToScore(b.rating)
-                    }
-                } ?: emptyList()
 
-                if (banners.isNotEmpty()) {
-                    homePageLists.add(HomePageList(requestName, banners, isHorizontalImages = true))
-                }
+        // ================= أ) معالجة فئات الصفحة الرئيسية =================
+        if (requestData == "/api/v2/home.php") {
+            if (page > 1) return newHomePageResponse(emptyList(), hasNext = false)
+
+            val homePageLists = mutableListOf<HomePageList>()
+            val responseString = appGet(requestData, mapOf("app_version" to "19"))
+            val homeRoot = try {
+                parseJson<HomeRoot>(responseString)
+            } catch (e: Exception) {
+                Log.e(name, "Home JSON parse error: ${e.message}")
+                null
             }
-            return newHomePageResponse(homePageLists, hasNext = false)
-        }
-        if (requestData == "/api/v2/home.php" && page == 1) {
-            val resp = appGet(requestData, mapOf("app_version" to "19"))
-            val homeRoot = try { parseJson<HomeRoot>(resp) } catch (_: Exception) { null }
-            val newGroups = mutableListOf<Pair<String, String>>()
 
             homeRoot?.data?.sections?.forEach { sec ->
-                val title = sec.titleAr?.takeIf { it.isNotBlank() } ?: sec.titleEn ?: return@forEach
+                val sectionTitle = sec.titleAr?.takeIf { it.isNotBlank() } ?: sec.titleEn ?: return@forEach
                 val secType = sec.sectionType ?: ""
-                if (secType == "today_matches" || secType == "promo_banner_section" || secType == "promo_cards_row") return@forEach
 
-                val catId = sec.contentCategoryFilter ?: (sec.contentFilters?.get("category_id")?.toString()?.toIntOrNull())
-                val paginationUrl = when {
-                    secType == "latest_episodes" -> if (catId != null) "/api/episodes/?category_id=$catId&page=" else "/api/episodes/?page="
-                    secType == "movies" || secType == "movies_top" -> if (catId != null) "/api/movies/?category_id=$catId&page=" else "/api/movies/?page="
-                    secType == "ongoing_series" -> if (catId != null) "/api/series/?category_id=$catId&status=ongoing&page=" else "/api/series/?status=ongoing&page="
-                    secType == "latest_additions" -> if (catId != null) "/api/series/?category_id=$catId&page=" else "/api/series/?page="
-                    secType == "most_viewed" -> "/api/series/?sort=views_desc&page="
-                    secType == "latest_wrestling" -> "/api/wrestling/?page="
-                    else -> "/api/series/?page="
+                // تخطي المباريات والبانرات الدعائية الإعلانية
+                if (secType == "today_matches" || secType == "promo_banner_section" || secType == "promo_cards_row") {
+                    return@forEach
                 }
-                newGroups.add(title to paginationUrl)
-                dynamicUrlCache[title] = paginationUrl
 
-                val parsedItems = sec.items?.mapNotNull { item ->
+                val sectionItems = sec.items?.mapNotNull { item ->
                     mapMediaItemToSearchResponse(item, secType)
                 } ?: emptyList()
 
-                if (parsedItems.isNotEmpty()) {
-                    val hpList = HomePageList(title, parsedItems, isHorizontalImages = secType == "latest_episodes")
-                    injectUrlToHomePageList(hpList, paginationUrl, title)
+                if (sectionItems.isNotEmpty()) {
+                    val isHorizontal = secType == "latest_episodes" || secType.contains("spotlight")
+                    val hpList = HomePageList(sectionTitle, sectionItems, isHorizontalImages = isHorizontal)
+
+                    // حقن الرابط لدعم زر "عرض الكل"
+                    val paginationUrl = when {
+                        secType == "latest_episodes" -> "/api/episodes/?page="
+                        secType.contains("movies") -> "/api/movies/?page="
+                        secType.contains("wrestling") -> "/api/wrestling/?page="
+                        else -> "/api/series/?page="
+                    }
+                    injectUrlToHomePageList(hpList, paginationUrl, sectionTitle)
+
                     homePageLists.add(hpList)
                 }
             }
-            if (newGroups.isNotEmpty()) saveCachedGroups(newGroups)
+
             return newHomePageResponse(homePageLists, hasNext = false)
         }
-        var actualUrl = requestData
-        if (dynamicUrlCache.containsKey(requestName)) {
-            actualUrl = dynamicUrlCache[requestName] ?: requestData
-        }
 
-        val fullUrl = if (actualUrl.contains("page=")) "$actualUrl$page&limit=20" else "$actualUrl$page"
+        // ================= ب) معالجة الفئات الثابتة مع التمرير والصفحات =================
+        val fullUrl = if (requestData.contains("page=")) "$requestData$page&limit=20" else "$requestData$page"
         val responseString = try { appGet(fullUrl) } catch (_: Exception) { return newHomePageResponse(emptyList(), hasNext = false) }
         val parsed = try { parseJson<GenericListRoot>(responseString) } catch (_: Exception) { null }
 
         val forcedType = when {
-            actualUrl.contains("wrestling") || actualUrl.contains("movies") -> TvType.Movie
-            actualUrl.contains("anime") -> TvType.Anime
+            requestData.contains("wrestling") || requestData.contains("movies") -> TvType.Movie
+            requestData.contains("anime") -> TvType.Anime
             else -> TvType.TvSeries
         }
 
         val results = parsed?.data?.mapNotNull { item ->
             val id = item.itemId ?: item.id ?: return@mapNotNull null
-            val isWrestling = actualUrl.contains("wrestling")
-            val isEpisode = actualUrl.contains("episodes") || item.episodeNumber != null
+            val isWrestling = requestData.contains("wrestling")
+            val isEpisode = requestData.contains("episodes") || item.episodeNumber != null
 
             if (isEpisode) {
                 val epNum = item.episodeNumber ?: 1
@@ -375,14 +302,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             }
         } ?: emptyList()
 
-        if (results.isNotEmpty()) {
-            val hpList = HomePageList(requestName, results, isHorizontalImages = actualUrl.contains("episodes"))
-            injectUrlToHomePageList(hpList, actualUrl, requestName)
-            homePageLists.add(hpList)
-        }
-
         val hasMore = (parsed?.pagination?.totalPages?.let { page < it }) ?: (results.size >= 20)
-        return newHomePageResponse(homePageLists, hasNext = hasMore)
+        return newHomePageResponse(requestName, results, hasNext = hasMore)
     }
 
     private fun mapMediaItemToSearchResponse(item: HomeMediaItem, secType: String): SearchResponse? {
@@ -448,6 +369,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
             }
         }
     }
+
+    // ==================== Search ====================
 
     override suspend fun search(query: String): List<SearchResponse>? {
         return search(query, 1)?.items
@@ -528,7 +451,10 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         return Pair(results, hasMore)
     }
 
+    // ==================== Load ====================
+
     override suspend fun load(url: String): LoadResponse {
+        // 1. المصارعة
         if (url.contains("/api/wrestling/show.php")) {
             val resp = appGetUrl(url)
             val parsed = parseJson<WrestlingDetailRoot>(resp)
@@ -559,6 +485,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
                 this.actors = superstars
             }
         }
+
+        // 2. الحلقات الفردية من الصفحة الرئيسية
         if (url.contains("/api/episodes/show.php") || url.contains("/api/anime/episodes/show.php")) {
             val resp = appGetUrl(url)
             val epDetail = try { parseJson<EpisodeDetailRoot>(resp) } catch (_: Exception) { null }
@@ -569,6 +497,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
                 this.plot = epDetail?.data?.description
             }
         }
+
+        // 3. الأفلام والمسلسلات والأنمي
         val responseString = appGetUrl(url)
         val parsed = parseJson<DetailRoot>(responseString)
         val data = parsed.data ?: throw ErrorLoadingException("Invalid Data")
@@ -690,6 +620,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         }
     }
 
+    // ==================== Load Links ====================
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -737,6 +669,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         return true
     }
 
+    // ==================== Data Classes ====================
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeRoot(
         @JsonProperty("status") val status: String? = null,
@@ -745,21 +679,7 @@ class OscarTvProvider(val context: Context) : MainAPI() {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class HomeData(
-        @JsonProperty("banners") val banners: List<HomeBannerItem>? = null,
         @JsonProperty("sections") val sections: List<HomeSectionItem>? = null
-    )
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    data class HomeBannerItem(
-        @JsonProperty("id") val id: Any? = null,
-        @JsonProperty("item_type") val itemType: String? = null,
-        @JsonProperty("item_id") val itemId: Any? = null,
-        @JsonProperty("title_ar") val titleAr: String? = null,
-        @JsonProperty("title_en") val titleEn: String? = null,
-        @JsonProperty("poster") val poster: String? = null,
-        @JsonProperty("banner") val banner: String? = null,
-        @JsonProperty("rating") val rating: Any? = null,
-        @JsonProperty("release_year") val releaseYear: Any? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -768,8 +688,6 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         @JsonProperty("section_type") val sectionType: String? = null,
         @JsonProperty("title_ar") val titleAr: String? = null,
         @JsonProperty("title_en") val titleEn: String? = null,
-        @JsonProperty("content_category_filter") val contentCategoryFilter: Int? = null,
-        @JsonProperty("content_filters") val contentFilters: Map<String, Any>? = null,
         @JsonProperty("items") val items: List<HomeMediaItem>? = null
     )
 
@@ -789,8 +707,8 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         @JsonProperty("bg_image") val bgImage: String? = null,
         @JsonProperty("rating") val rating: Any? = null,
         @JsonProperty("release_year") val releaseYear: Any? = null,
-        @JsonProperty("season_number") val seasonNumber: Int? = null,
-        @JsonProperty("episode_number") val episodeNumber: Int? = null
+        @JsonProperty("season_number") val seasonNumber: Any? = null,
+        @JsonProperty("episode_number") val episodeNumber: Any? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -839,7 +757,7 @@ class OscarTvProvider(val context: Context) : MainAPI() {
         @JsonProperty("series_banner") val seriesBanner: String?,
         @JsonProperty("release_year") val releaseYear: Any?,
         @JsonProperty("rating") val rating: Any?,
-        @JsonProperty("episode_number") val episodeNumber: Int? = null
+        @JsonProperty("episode_number") val episodeNumber: Any? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
