@@ -216,7 +216,6 @@ class FiveTVProvider(val context: Context) : MainAPI() {
             val seasonPanels = document.select(".ftv-season-tabs__panels .ftv-season-panel, [data-season-panel]")
 
             if (seasonPanels.isNotEmpty()) {
-                // استخراج الحلقات مقسمة حسب المواسم
                 seasonPanels.forEach { panel ->
                     val seasonNum = panel.attr("data-season-panel").toIntOrNull()
                         ?: Regex("""\d+""").find(panel.attr("id"))?.value?.toIntOrNull()
@@ -238,7 +237,6 @@ class FiveTVProvider(val context: Context) : MainAPI() {
                     }
                 }
             } else {
-                // في حال كان العمل بدون تبويبات مواسم
                 val episodeElements = document.select(".ftv-series-episodes-grid .ftv-episode-completion-item, .ftv-episodes-grid .ftv-episode-completion-item")
                 episodeElements.forEach { el ->
                     val epHref = el.selectFirst("a.ftv-series-episode-card, a.ftv-episode-card")?.attr("href") ?: return@forEach
@@ -258,8 +256,6 @@ class FiveTVProvider(val context: Context) : MainAPI() {
                     )
                 }
             }
-
-            // ترتيب الحلقات تصاعدياً حسب الموسم ثم رقم الحلقة
             episodes.sortWith(compareBy<Episode> { it.season ?: 1 }.thenBy { it.episode ?: 0 })
 
             val category = document.selectFirst(".ftv-content-chip--category")?.text()?.trim() ?: ""
