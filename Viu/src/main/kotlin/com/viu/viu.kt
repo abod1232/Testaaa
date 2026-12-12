@@ -235,7 +235,7 @@ class Viu : MainAPI() {
                     "ccs" to ccsId,
                     "pid" to productId
                 ).toJson()
-                name = if (isEpVip) "👑 $epName" else epName
+                name = if (isEpVip) "💲🛑 $epName" else epName
                 episode = ep.number?.toIntOrNull()
                 posterUrl = epPoster
                 description = ep.description
