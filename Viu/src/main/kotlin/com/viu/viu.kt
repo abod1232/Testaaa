@@ -221,11 +221,7 @@ class Viu : MainAPI() {
         val isAnyVip = isVipFromQuery || products.any { (it.userLevel ?: 0) != 0 }
 
         val tagsList = mutableListOf<String>()
-        if (isAnyVip) {
-            tagsList.add("VIP 💲🛑")
-        } else {
-            tagsList.add("مجاني ✅")
-        }
+        
 
         val episodes = products.mapNotNull { ep ->
             val ccsId = ep.ccsProductId ?: return@mapNotNull null
