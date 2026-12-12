@@ -231,8 +231,6 @@ class Viu : MainAPI() {
             val ccsId = ep.ccsProductId ?: return@mapNotNull null
             val productId = ep.productId ?: return@mapNotNull null
             val isEpVip = (ep.userLevel ?: 0) != 0
-
-            // وضع صورة الـ VIP إذا كانت الحلقة VIP
             val epPoster = if (isEpVip) VIP_IMAGE else ep.coverImage
             val epName = ep.synopsis?.trim() ?: "Episode ${ep.number}"
 
@@ -377,8 +375,6 @@ class Viu : MainAPI() {
             false
         }
     }
-
-    // ================= Data Classes =================
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class ViuDetailResponse(
