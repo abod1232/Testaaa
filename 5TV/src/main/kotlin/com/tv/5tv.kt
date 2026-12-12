@@ -213,24 +213,63 @@ class FiveTVProvider(val context: Context) : MainAPI() {
             }
         } else {
             val episodes = mutableListOf<Episode>()
-            val episodeElements = document.select(".ftv-series-episodes-grid .ftv-episode-completion-item, .ftv-episodes-grid .ftv-episode-completion-item")
+            val seasonPanels = document.select(".ftv-season-tabs__panels .ftv-season-panel, [data-season-panel]")
 
-            episodeElements.forEach { el ->
-                val epHref = el.selectFirst("a.ftv-series-episode-card, a.ftv-episode-card")?.attr("href") ?: return@forEach
-                val epTitle = el.selectFirst(".ftv-series-episode-card__body strong, .ftv-episode-card__text strong")?.text()?.trim() ?: "حلقة"
-                val epNum = Regex("""\d+""").find(epTitle)?.value?.toIntOrNull()
+            if (seasonPanels.isNotEmpty()) {
+                // استخراج الحلقات مقسمة حسب المواسم
+                seasonPanels.forEach { panel ->
+                    val seasonNum = panel.attr("data-season-panel").toIntOrNull()
+                        ?: Regex("""\d+""").find(panel.attr("id"))?.value?.toIntOrNull()
+                        ?: 1
 
-                episodes.add(
-                    newEpisode(epHref) {
-                        this.name = epTitle
-                        this.episode = epNum
-                        this.posterUrl = poster
+                    panel.select(".ftv-episode-completion-item").forEach { el ->
+                        val epHref = el.selectFirst("a.ftv-series-episode-card, a.ftv-episode-card")?.attr("href") ?: return@forEach
+                        val epTitle = el.selectFirst(".ftv-series-episode-card__body strong, .ftv-episode-card__text strong")?.text()?.trim() ?: "حلقة"
+                        val epNum = Regex("""\d+""").find(epTitle)?.value?.toIntOrNull()
+
+                        episodes.add(
+                            newEpisode(epHref) {
+                                this.name = epTitle
+                                this.season = seasonNum
+                                this.episode = epNum
+                                this.posterUrl = poster
+                            }
+                        )
                     }
-                )
-            }
-            episodes.sortBy { it.episode }
+                }
+            } else {
+                // في حال كان العمل بدون تبويبات مواسم
+                val episodeElements = document.select(".ftv-series-episodes-grid .ftv-episode-completion-item, .ftv-episodes-grid .ftv-episode-completion-item")
+                episodeElements.forEach { el ->
+                    val epHref = el.selectFirst("a.ftv-series-episode-card, a.ftv-episode-card")?.attr("href") ?: return@forEach
+                    val epTitle = el.selectFirst(".ftv-series-episode-card__body strong, .ftv-episode-card__text strong")?.text()?.trim() ?: "حلقة"
+                    val epNum = Regex("""\d+""").find(epTitle)?.value?.toIntOrNull()
 
-            newTvSeriesLoadResponse(title, finalUrl, TvType.TvSeries, episodes) {
+                    val descText = el.select(".ftv-series-episode-card__body small, .ftv-episode-card__text small").text()
+                    val seasonNum = Regex("""الموسم\s*(\d+)""").find(descText)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+
+                    episodes.add(
+                        newEpisode(epHref) {
+                            this.name = epTitle
+                            this.season = seasonNum
+                            this.episode = epNum
+                            this.posterUrl = poster
+                        }
+                    )
+                }
+            }
+
+            // ترتيب الحلقات تصاعدياً حسب الموسم ثم رقم الحلقة
+            episodes.sortWith(compareBy<Episode> { it.season ?: 1 }.thenBy { it.episode ?: 0 })
+
+            val category = document.selectFirst(".ftv-content-chip--category")?.text()?.trim() ?: ""
+            val tvType = when {
+                category.contains("أنمي") || category.contains("انمي") -> TvType.Anime
+                category.contains("دراما") -> TvType.AsianDrama
+                else -> TvType.TvSeries
+            }
+
+            newTvSeriesLoadResponse(title, finalUrl, tvType, episodes) {
                 this.posterUrl = poster
                 this.plot = description
                 this.year = year
